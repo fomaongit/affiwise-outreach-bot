@@ -36,10 +36,14 @@ describe('service-account exclusion', () => {
 
 describe('chatMatchesLeadDm', () => {
   test('requires the dialog username to match the lead DM handle', () => {
-    expect(chatMatchesLeadDm({ username: 'james29676', id: 99 }, lead)).toBe(true);
-    expect(chatMatchesLeadDm({ username: 'some_channel', id: 99 }, lead)).toBe(false);
+    expect(chatMatchesLeadDm({ username: 'james29676', id: 99, className: 'User' }, lead)).toBe(true);
+    expect(chatMatchesLeadDm({ username: 'some_channel', id: 99, className: 'User' }, lead)).toBe(false);
     expect(chatMatchesLeadDm({ username: 'spambot', id: 178220800 }, lead)).toBe(false);
     expect(chatMatchesLeadDm({ username: null, id: 777000 }, lead)).toBe(false);
+  });
+
+  test('rejects channels even when the username matches the DM handle', () => {
+    expect(chatMatchesLeadDm({ username: 'james29676', id: 99, className: 'Channel', broadcast: true }, lead)).toBe(false);
   });
 });
 

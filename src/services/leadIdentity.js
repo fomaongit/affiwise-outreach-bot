@@ -28,11 +28,19 @@ export function isIgnoredTelegramService(entity) {
   return Boolean(username && TELEGRAM_SERVICE_USERNAMES.has(username));
 }
 
+export function isPrivateUserEntity(entity) {
+  if (!entity) return false;
+  const className = entity.className || '';
+  if (className === 'Channel' || className === 'Chat') return false;
+  if (entity.broadcast || entity.megagroup) return false;
+  return true;
+}
+
 // True when this Telegram user is the outreach DM target for the lead
 // (username equals the lead's Telegram DM link / handle). Channel links,
 // numeric channel ids, and Telegram service accounts never match.
 export function chatMatchesLeadDm(entity, lead) {
-  if (!entity || isIgnoredTelegramService(entity)) return false;
+  if (!entity || isIgnoredTelegramService(entity) || !isPrivateUserEntity(entity)) return false;
   const username = dialogUsername(entity);
   if (!username) return false;
   return leadDmUsernames(lead).has(username);

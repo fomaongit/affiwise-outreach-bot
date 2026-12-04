@@ -261,6 +261,7 @@ async function scanAccount({ accountId, leads }) {
           console.error(`[REPLY] queued handover for lead ${lead._id} failed:`, error.message);
         }
       }
+      if (lead.telegramPeerType && lead.telegramPeerType !== 'user') continue;
       const chatroom = findLeadChatroom(chatroomIndex, lead);
       const message = await detectReply({ client, chatroom, lead, myUserId });
       if (message) {
