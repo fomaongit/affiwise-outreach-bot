@@ -52,7 +52,6 @@ export const config = {
   outreachDefaults: {
     defaultDailyLimit: Number(process.env.DEFAULT_DAILY_LIMIT || 3),
     riskThresholdAbove: Number(process.env.RISK_THRESHOLD_ABOVE || 5),
-    leadsPerAccountPerDay: Number(process.env.LEADS_PER_ACCOUNT_PER_DAY || 3),
     cycleHours: Number(process.env.SCHEDULER_CYCLE_HOURS || 24),
   },
   fallbackUnitPrice: Number(process.env.FALLBACK_UNIT_PRICE || 0.4),

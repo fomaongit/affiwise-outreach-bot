@@ -5,6 +5,7 @@ import { startBot, stopBot, seedAdmins } from './bot/bot.js';
 import { startServer, stopServer } from './server/index.js';
 import { restoreScheduler, stopScheduler } from './scheduler/scheduler.js';
 import { registerOutreachHandler } from './services/outreachService.js';
+import { startConversationSyncWorker, stopConversationSyncWorker } from './workers/conversationSyncWorker.js';
 import { seedFromFile, reassignUnboundAccounts } from './services/proxyService.js';
 
 let shuttingDown = false;
@@ -23,6 +24,9 @@ async function main() {
 
   registerOutreachHandler();
   await restoreScheduler();
+
+  // Populate the read-only conversations view from Telegram in the background.
+  startConversationSyncWorker();
 
   // bot.launch() starts a long-polling loop that never resolves; do not await it.
   startBot().catch((error) => console.error('[BOT] launch failed:', error.message));
@@ -52,6 +56,7 @@ async function shutdown(signal) {
   shuttingDown = true;
   console.log(`[APP] ${signal} received, shutting down...`);
   stopScheduler();
+  stopConversationSyncWorker();
   stopServer();
   stopBot(signal);
   await mongoose.disconnect().catch(() => {});

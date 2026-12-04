@@ -1,4 +1,9 @@
 const BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
+const GET_CACHE_TTL_MS = 60_000;
+const MAX_GET_CACHE_ENTRIES = 100;
+const getCache = new Map();
+const inFlightGets = new Map();
+let cacheGeneration = 0;
 
 const FRIENDLY_ERRORS = {
   0: 'The dashboard service is temporarily unreachable. It will retry automatically.',
@@ -85,9 +90,56 @@ async function request(path, options = {}) {
   throw error;
 }
 
+function invalidateGetCache() {
+  cacheGeneration += 1;
+  getCache.clear();
+  inFlightGets.clear();
+}
+
+function get(path, { force = false } = {}) {
+  const cached = getCache.get(path);
+  if (!force && cached && Date.now() - cached.cachedAt < GET_CACHE_TTL_MS) {
+    return Promise.resolve(cached.data);
+  }
+
+  const inFlight = inFlightGets.get(path);
+  if (inFlight) return inFlight;
+
+  const generation = cacheGeneration;
+  const requestPromise = request(path)
+    .then((data) => {
+      if (generation === cacheGeneration) {
+        getCache.delete(path);
+        getCache.set(path, { data, cachedAt: Date.now() });
+        if (getCache.size > MAX_GET_CACHE_ENTRIES) {
+          getCache.delete(getCache.keys().next().value);
+        }
+      }
+      return data;
+    })
+    .finally(() => {
+      if (inFlightGets.get(path) === requestPromise) inFlightGets.delete(path);
+    });
+  inFlightGets.set(path, requestPromise);
+  return requestPromise;
+}
+
+async function mutate(path, options) {
+  const data = await request(path, options);
+  invalidateGetCache();
+  return data;
+}
+
 export const api = {
-  get: (path) => request(path),
-  post: (path, body) => request(path, { method: 'POST', body: JSON.stringify(body || {}) }),
-  put: (path, body) => request(path, { method: 'PUT', body: JSON.stringify(body || {}) }),
-  delete: (path, body) => request(path, { method: 'DELETE', body: body ? JSON.stringify(body) : undefined }),
+  get,
+  getCached: (path) => getCache.get(path)?.data,
+  post: (path, body) => mutate(path, { method: 'POST', body: JSON.stringify(body || {}) }),
+  put: (path, body) => mutate(path, { method: 'PUT', body: JSON.stringify(body || {}) }),
+  delete: (path, body) => mutate(path, { method: 'DELETE', body: body ? JSON.stringify(body) : undefined }),
 };
+
+// Build an absolute URL for asset/media paths returned by the API.
+export function resolveApiUrl(path) {
+  if (!path) return null;
+  return `${BASE}${path}`;
+}

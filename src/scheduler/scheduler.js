@@ -8,6 +8,7 @@ import { sendFollowUp, isLeadUnreachableError } from '../services/outreachServic
 import { FOLLOWUP_DELAYS } from '../services/outreachTemplates.js';
 import { canDispatchScheduledLead } from './replyJobState.js';
 import { buildSentCounterUpdate } from './sendCounterUpdate.js';
+import { getDailyMessageCapacity, getRemainingDailyMessageLimit } from './dailyLimits.js';
 
 const INSTANCE_ID = randomUUID();
 const LOCK_TTL_MS = 90_000;
@@ -18,6 +19,7 @@ let tickTimer = null;
 let healthTimer = null;
 let outreachHandler = null;
 let running = false;
+let lockHeldLocally = false;
 
 export function isSchedulerRunning() {
   return running;
@@ -82,6 +84,9 @@ async function rescheduleOverdueMaster(now) {
 
 export async function restoreScheduler() {
   const modes = await getSchedulerModes();
+  await reconcileDailyPlanIfNeeded().catch((error) => {
+    console.error('[SCHEDULER] daily plan reconciliation failed:', error.message);
+  });
   if (modes.outreachEnabled || modes.masterSchedulerEnabled) startScheduler();
   else startReplyWorker();
   return modes;
@@ -92,6 +97,7 @@ export function setOutreachHandler(handler) {
 }
 
 async function acquireLock() {
+  if (lockHeldLocally) return null;
   const now = new Date();
   const expires = new Date(now.getTime() + LOCK_TTL_MS);
   const doc = await SchedulerState.findOneAndUpdate(
@@ -102,7 +108,19 @@ async function acquireLock() {
     { $set: { lockOwner: INSTANCE_ID, lockExpiresAt: expires, lastTickAt: now } },
     { new: true }
   );
+  if (doc) lockHeldLocally = true;
   return doc;
+}
+
+async function releaseLock(state) {
+  try {
+    await SchedulerState.updateOne(
+      { _id: state._id, lockOwner: INSTANCE_ID },
+      { $set: { lockOwner: null, lockExpiresAt: null } }
+    );
+  } finally {
+    lockHeldLocally = false;
+  }
 }
 
 function cycleIdFor(date, cycleHours) {
@@ -159,56 +177,40 @@ async function rolloverExpiredJobs(currentCycleId) {
 }
 
 async function expireMasterSchedules(now = new Date()) {
-  const legacy = await Account.find({
-    'masterSchedule.enabled': true,
-    outreachOnHold: { $ne: true },
-    $or: [
-      { 'masterSchedule.expiresAt': null },
-      { 'masterSchedule.expiresAt': { $exists: false } },
-    ],
-  }, { masterSchedule: 1 }).lean();
-  for (const account of legacy) {
-    const leadIds = (account.masterSchedule?.slots || []).map((slot) => slot.leadId);
+  const configured = await Account.find(
+    { 'masterSchedule.enabled': true },
+    { masterSchedule: 1, updatedAt: 1 }
+  ).lean();
+  let expiredCount = 0;
+  for (const account of configured) {
     const pending = await SendJob.find({
       accountId: String(account._id),
       scheduleType: 'master',
       status: 'pending',
-      ...(leadIds.length ? { leadId: { $in: leadIds } } : {}),
-    }, { scheduledAt: 1 }).lean();
-    if (pending.length) {
-      const expiresAt = new Date(Math.max(...pending.map((job) => job.scheduledAt.getTime())) + 5 * 60_000);
+    }, { _id: 1, leadId: 1, scheduledAt: 1 }).lean();
+
+    if (!pending.length) {
+      const recentlyConfigured = account.updatedAt
+        && now.getTime() - new Date(account.updatedAt).getTime() < 30_000;
+      if (recentlyConfigured) continue;
       await Account.updateOne(
-        { _id: account._id, 'masterSchedule.expiresAt': null },
-        { $set: { 'masterSchedule.expiresAt': expiresAt } }
-      );
-    } else {
-      await Account.updateOne(
-        { _id: account._id, 'masterSchedule.expiresAt': null },
+        { _id: account._id, 'masterSchedule.enabled': true },
         { $set: { masterSchedule: { enabled: false, expiresAt: null, slots: [] } } }
       );
+      expiredCount += 1;
+      continue;
     }
-  }
 
-  const expired = await Account.find(
-    {
-      'masterSchedule.enabled': true,
-      outreachOnHold: { $ne: true },
-      'masterSchedule.expiresAt': { $lte: now },
-    },
-    { masterSchedule: 1 }
-  ).lean();
-  if (!expired.length) return 0;
+    let expiresAt = account.masterSchedule?.expiresAt;
+    if (!expiresAt) {
+      expiresAt = new Date(Math.max(...pending.map((job) => job.scheduledAt.getTime())) + 5 * 60_000);
+      await Account.updateOne(
+        { _id: account._id, 'masterSchedule.enabled': true },
+        { $set: { 'masterSchedule.expiresAt': expiresAt } }
+      );
+    }
 
-  for (const account of expired) {
-    const leadIds = (account.masterSchedule?.slots || []).map((slot) => slot.leadId);
-    const filter = {
-      accountId: String(account._id),
-      scheduleType: 'master',
-      status: 'pending',
-      ...(leadIds.length ? { leadId: { $in: leadIds } } : {}),
-    };
-    const pending = await SendJob.find(filter, { _id: 1, leadId: 1 }).lean();
-    if (pending.length) {
+    if (new Date(expiresAt) <= now) {
       await SendJob.updateMany(
         { _id: { $in: pending.map((job) => job._id) }, status: 'pending' },
         { $set: { status: 'skipped', lastError: 'master-schedule-expired' } }
@@ -221,13 +223,14 @@ async function expireMasterSchedules(now = new Date()) {
         },
         { $set: { status: 'new', assignedAccountId: null, scheduledAt: null, suppressFollowUps: false } }
       );
+      await Account.updateOne(
+        { _id: account._id, 'masterSchedule.enabled': true },
+        { $set: { masterSchedule: { enabled: false, expiresAt: null, slots: [] } } }
+      );
+      expiredCount += 1;
     }
-    await Account.updateOne(
-      { _id: account._id, 'masterSchedule.expiresAt': account.masterSchedule.expiresAt },
-      { $set: { masterSchedule: { enabled: false, expiresAt: null, slots: [] } } }
-    );
   }
-  return expired.length;
+  return expiredCount;
 }
 
 async function disableIdleMasterScheduler() {
@@ -251,7 +254,6 @@ async function disableIdleMasterScheduler() {
 
 export async function buildDailyPlan(cycleId) {
   const settings = await getSettings();
-  const leadsPerAccount = Math.max(1, Number(settings?.outreach?.leadsPerAccountPerDay || 3));
   const defaultLimit = Math.max(1, Number(settings?.outreach?.defaultDailyLimit || 3));
 
   const accounts = await Account.find({
@@ -264,13 +266,28 @@ export async function buildDailyPlan(cycleId) {
   }).lean();
   if (!accounts.length) return { created: 0, target: 0 };
 
+  const sentRows = await SendJob.aggregate([
+    {
+      $match: {
+        cycleId,
+        scheduleType: { $ne: 'master' },
+        status: 'sent',
+      },
+    },
+    { $group: { _id: '$accountId', count: { $sum: 1 } } },
+  ]);
+  const sentByAccount = new Map(sentRows.map((row) => [row._id, row.count]));
   const capacity = new Map();
   for (const account of accounts) {
-    const limit = Math.max(1, Number(account.outreach?.dailyLimit || defaultLimit));
-    capacity.set(String(account._id), Math.min(limit, leadsPerAccount));
+    const accountId = String(account._id);
+    capacity.set(
+      accountId,
+      getRemainingDailyMessageLimit(account, defaultLimit, sentByAccount.get(accountId) || 0)
+    );
   }
 
-  const target = accounts.reduce((sum, account) => sum + (capacity.get(String(account._id)) || 0), 0);
+  const target = getDailyMessageCapacity(accounts, defaultLimit, sentByAccount);
+  if (!target) return { created: 0, target };
   const leads = shuffle(await Lead.find({ status: 'new', manualScheduleOnly: { $ne: true } }).limit(target).lean());
   if (!leads.length) return { created: 0, target };
 
@@ -409,6 +426,92 @@ export async function buildDailyPlan(cycleId) {
   }
 
   return { created: createdJobs.length - racedJobs.length, target };
+}
+
+async function replacePendingDailyPlan(cycleId) {
+  const pending = await SendJob.find(
+    { status: 'pending', scheduleType: { $ne: 'master' } },
+    { accountId: 1, leadId: 1 }
+  ).lean();
+  if (pending.length) {
+    await SendJob.updateMany(
+      { _id: { $in: pending.map((job) => job._id) }, status: 'pending' },
+      { $set: { status: 'skipped', lastError: 'daily-plan-rebuilt' } }
+    );
+    await releaseLeads(pending);
+  }
+  return buildDailyPlan(cycleId);
+}
+
+export async function reconcileDailyPlanIfNeeded() {
+  const state = await acquireLock();
+  if (!state) return { skipped: 'locked' };
+
+  try {
+    const settings = await getSettings();
+    const now = new Date();
+    const cycleHours = Math.max(1, Number(settings?.scheduler?.cycleHours || 24));
+    const cycleId = cycleIdFor(now, cycleHours);
+    const dailyLimit = Math.max(1, Number(settings?.outreach?.defaultDailyLimit || 3));
+    const hasExistingPlan = Boolean(state.currentCycleId || state.outreachEnabled);
+
+    if (!hasExistingPlan && state.lastPlannedDefaultDailyLimit == null) {
+      return { skipped: 'no-existing-plan' };
+    }
+    if (state.currentCycleId === cycleId && state.lastPlannedDefaultDailyLimit === dailyLimit) {
+      return { reconciled: false, cycleId };
+    }
+
+    await expireMasterSchedules(now);
+    if (state.currentCycleId !== cycleId) {
+      await rolloverExpiredJobs(cycleId);
+      state.cycleStartedAt = now;
+    }
+    const plan = await replacePendingDailyPlan(cycleId);
+    state.currentCycleId = cycleId;
+    state.lastPlannedDefaultDailyLimit = dailyLimit;
+    await state.save();
+    return { ...plan, cycleId, reconciled: true };
+  } finally {
+    await releaseLock(state);
+  }
+}
+
+export async function rebuildDailyPlan(updateSettings = async () => {}) {
+  const state = await acquireLock();
+  if (!state) return { skipped: 'scheduler-busy' };
+
+  try {
+    await updateSettings();
+    const now = new Date();
+    const settings = await getSettings();
+    const cycleHours = Math.max(1, Number(settings?.scheduler?.cycleHours || 24));
+    const cycleId = cycleIdFor(now, cycleHours);
+
+    await expireMasterSchedules(now);
+    if (state.currentCycleId !== cycleId) {
+      await rolloverExpiredJobs(cycleId);
+      state.currentCycleId = cycleId;
+      state.cycleStartedAt = now;
+    }
+
+    const plan = await replacePendingDailyPlan(cycleId);
+    state.lastPlannedDefaultDailyLimit = Math.max(1, Number(settings?.outreach?.defaultDailyLimit || 3));
+    await state.save();
+    const queued = await SendJob.countDocuments({
+      cycleId,
+      scheduleType: { $ne: 'master' },
+      status: 'pending',
+    });
+    return {
+      ...plan,
+      cycleId,
+      queued,
+      dailyLimit: Math.max(1, Number(settings?.outreach?.defaultDailyLimit || 3)),
+    };
+  } finally {
+    await releaseLock(state);
+  }
 }
 
 export async function rescheduleUnattended({ now = new Date() } = {}) {
@@ -703,56 +806,68 @@ export async function runSchedulerTick({ boot = false } = {}) {
   const state = await acquireLock();
   if (!state) return { skipped: 'locked' };
 
-  const modes = {
-    outreachEnabled: Boolean(state.outreachEnabled),
-    masterSchedulerEnabled: Boolean(state.masterSchedulerEnabled),
-  };
-  if (!modes.outreachEnabled && !modes.masterSchedulerEnabled) {
-    await SchedulerState.updateOne(
-      { _id: state._id, lockOwner: INSTANCE_ID },
-      { $set: { lockOwner: null, lockExpiresAt: null } }
-    );
-    return { skipped: 'both-schedulers-stopped', ...modes };
-  }
-
-  const settings = await getSettings();
-  const now = new Date();
-  let cycleId = state.currentCycleId;
-  if (modes.outreachEnabled) {
-    const cycleHours = Math.max(1, Number(settings?.scheduler?.cycleHours || 24));
-    cycleId = cycleIdFor(now, cycleHours);
-    if (state.currentCycleId !== cycleId) {
-      await rolloverExpiredJobs(cycleId);
-      state.currentCycleId = cycleId;
-      state.cycleStartedAt = now;
-      if (boot) state.lastBootAt = now;
-      await state.save();
-      await buildDailyPlan(cycleId);
-    } else if (boot) {
-      state.lastBootAt = now;
-      await state.save();
+  try {
+    const modes = {
+      outreachEnabled: Boolean(state.outreachEnabled),
+      masterSchedulerEnabled: Boolean(state.masterSchedulerEnabled),
+    };
+    if (!modes.outreachEnabled && !modes.masterSchedulerEnabled) {
+      return { skipped: 'both-schedulers-stopped', ...modes };
     }
-  }
 
-  if (boot && modes.masterSchedulerEnabled) await rescheduleOverdueMaster(now);
-  if (modes.masterSchedulerEnabled) await expireMasterSchedules(now);
-  if (boot && modes.outreachEnabled) {
-    await rescheduleUnattended({ now });
-  }
+    const settings = await getSettings();
+    const now = new Date();
+    let cycleId = state.currentCycleId;
+    await expireMasterSchedules(now);
+    if (modes.outreachEnabled) {
+      const cycleHours = Math.max(1, Number(settings?.scheduler?.cycleHours || 24));
+      const defaultDailyLimit = Math.max(1, Number(settings?.outreach?.defaultDailyLimit || 3));
+      cycleId = cycleIdFor(now, cycleHours);
+      if (state.currentCycleId !== cycleId) {
+        await rolloverExpiredJobs(cycleId);
+        state.currentCycleId = cycleId;
+        state.cycleStartedAt = now;
+        if (boot) state.lastBootAt = now;
+        await state.save();
+        await buildDailyPlan(cycleId);
+        state.lastPlannedDefaultDailyLimit = defaultDailyLimit;
+        await state.save();
+      } else {
+        let stateChanged = false;
+        if (state.lastPlannedDefaultDailyLimit !== defaultDailyLimit) {
+          await replacePendingDailyPlan(cycleId);
+          state.lastPlannedDefaultDailyLimit = defaultDailyLimit;
+          stateChanged = true;
+        }
+        if (boot) {
+          state.lastBootAt = now;
+          stateChanged = true;
+        }
+        if (stateChanged) await state.save();
+      }
+    }
 
-  const dispatch = await dispatchDue(modes);
-  if (modes.masterSchedulerEnabled && await disableIdleMasterScheduler()) {
-    modes.masterSchedulerEnabled = false;
-    console.log('[MASTER SCHEDULER] completed: no queued messages remain');
-  }
-  if (modes.outreachEnabled) {
-    await processFollowUps().catch((error) => console.error('[FOLLOWUP] pass failed:', error.message));
-    settings.scheduler.lastTickAt = now;
-    settings.scheduler.lastCycleAt = state.cycleStartedAt;
-    await settings.save().catch(() => {});
-  }
+    if (boot && modes.masterSchedulerEnabled) await rescheduleOverdueMaster(now);
+    if (boot && modes.outreachEnabled) {
+      await rescheduleUnattended({ now });
+    }
 
-  return { cycleId, ...modes, ...dispatch };
+    const dispatch = await dispatchDue(modes);
+    if (modes.masterSchedulerEnabled && await disableIdleMasterScheduler()) {
+      modes.masterSchedulerEnabled = false;
+      console.log('[MASTER SCHEDULER] completed: no queued messages remain');
+    }
+    if (modes.outreachEnabled) {
+      await processFollowUps().catch((error) => console.error('[FOLLOWUP] pass failed:', error.message));
+      settings.scheduler.lastTickAt = now;
+      settings.scheduler.lastCycleAt = state.cycleStartedAt;
+      await settings.save().catch(() => {});
+    }
+
+    return { cycleId, ...modes, ...dispatch };
+  } finally {
+    await releaseLock(state);
+  }
 }
 
 export function startScheduler() {

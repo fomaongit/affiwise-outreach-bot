@@ -24,7 +24,15 @@ import { getVariantRequiredFields, normalizeVariant } from '../services/outreach
 import { extractTelegramUsername, parseLeadCsv } from '../services/leadImport.js';
 import { importLeadRows } from '../services/leadImportService.js';
 import {
+  listConversationAccounts,
+  listAccountConversations,
+  getConversationMessages,
+  getMessageMedia,
+} from '../services/conversationService.js';
+import { runConversationSync } from '../workers/conversationSyncWorker.js';
+import {
   runSchedulerTick,
+  rebuildDailyPlan,
   getSchedulerModes,
   setSchedulerMode,
 } from '../scheduler/scheduler.js';
@@ -311,13 +319,28 @@ router.get('/settings', asyncRoute(async (req, res) => {
 }));
 
 router.put('/settings/outreach', asyncRoute(async (req, res) => {
-  const settings = await getSettings();
-  const { defaultDailyLimit, riskThresholdAbove, leadsPerAccountPerDay } = req.body || {};
-  if (defaultDailyLimit != null) settings.outreach.defaultDailyLimit = Math.max(1, Number(defaultDailyLimit));
-  if (riskThresholdAbove != null) settings.outreach.riskThresholdAbove = Math.max(1, Number(riskThresholdAbove));
-  if (leadsPerAccountPerDay != null) settings.outreach.leadsPerAccountPerDay = Math.max(1, Number(leadsPerAccountPerDay));
-  await settings.save();
-  res.json({ ok: true, outreach: settings.outreach });
+  const { defaultDailyLimit, riskThresholdAbove } = req.body || {};
+  for (const [name, value] of Object.entries({ defaultDailyLimit, riskThresholdAbove })) {
+    if (value != null && (!Number.isInteger(Number(value)) || Number(value) < 1)) {
+      return res.status(400).json({ error: 'invalid_limit', message: `${name} must be a positive whole number.` });
+    }
+  }
+
+  let outreach;
+  const plan = await rebuildDailyPlan(async () => {
+    const settings = await getSettings();
+    if (defaultDailyLimit != null) settings.outreach.defaultDailyLimit = Number(defaultDailyLimit);
+    if (riskThresholdAbove != null) settings.outreach.riskThresholdAbove = Number(riskThresholdAbove);
+    await settings.save();
+    outreach = settings.outreach;
+  });
+  if (plan.skipped) {
+    return res.status(409).json({
+      error: plan.skipped,
+      message: 'The scheduler is updating its queue. Settings were not changed; please save again in a moment.',
+    });
+  }
+  res.json({ ok: true, outreach, plan });
 }));
 
 router.get('/scheduler/state', asyncRoute(async (req, res) => {
@@ -458,6 +481,49 @@ router.post('/leads/import', asyncRoute(async (req, res) => {
   const result = await importLeadRows(rows);
   if (!result.inserted && !result.duplicates) return res.status(400).json({ error: 'no_valid_leads' });
   res.json({ ok: true, ...result });
+}));
+
+// ---------------------------------------------------------------------------
+// Conversations (read-only, live from Telegram)
+// ---------------------------------------------------------------------------
+router.get('/conversations/accounts', asyncRoute(async (req, res) => {
+  res.json(await listConversationAccounts());
+}));
+
+router.get('/conversations/list', asyncRoute(async (req, res) => {
+  const accountId = String(req.query.accountId || '').trim();
+  if (!accountId) return res.status(400).json({ error: 'account_id_required' });
+  res.json(await listAccountConversations(accountId));
+}));
+
+router.get('/conversations/messages', asyncRoute(async (req, res) => {
+  const accountId = String(req.query.accountId || '').trim();
+  const peerId = String(req.query.peerId || '').trim();
+  const accessHash = req.query.accessHash ? String(req.query.accessHash).trim() : null;
+  if (!accountId || !peerId) return res.status(400).json({ error: 'account_and_peer_required' });
+  res.json(await getConversationMessages({ accountId, peerId, accessHash, limit: req.query.limit }));
+}));
+
+router.get('/conversations/media', asyncRoute(async (req, res) => {
+  const accountId = String(req.query.accountId || '').trim();
+  const peerId = String(req.query.peerId || '').trim();
+  const accessHash = req.query.accessHash ? String(req.query.accessHash).trim() : null;
+  const messageId = String(req.query.messageId || '').trim();
+  if (!accountId || !peerId || !messageId) return res.status(400).json({ error: 'missing_media_params' });
+
+  const media = await getMessageMedia({ accountId, peerId, accessHash, messageId });
+  if (!media?.buffer) return res.status(404).json({ error: 'media_not_found' });
+
+  res.setHeader('Content-Type', media.mimeType || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(media.fileName || 'media')}"`);
+  res.send(media.buffer);
+}));
+
+// Manually trigger a conversation sync (useful right after adding leads/accounts).
+router.post('/conversations/sync', asyncRoute(async (req, res) => {
+  const result = await runConversationSync();
+  res.json(result);
 }));
 
 router.use((error, req, res, next) => {

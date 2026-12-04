@@ -229,6 +229,53 @@ leadSchema.index({ channelId: 1 }, { unique: true, partialFilterExpression: { ch
 leadSchema.index({ handle: 1 }, { unique: true, partialFilterExpression: { handle: { $type: 'string' } } });
 export const Lead = mongoose.model('Lead', leadSchema);
 
+// ---------------------------------------------------------------------------
+// Stored conversations (read-only archive of each bot account's private chats
+// with leads + SpamBot). Populated by conversationSyncWorker so the dashboard
+// never has to hit Telegram on every click.
+// ---------------------------------------------------------------------------
+const conversationSchema = new Schema(
+  {
+    accountId: { type: String, required: true, index: true },
+    peerId: { type: String, required: true },
+    accessHash: { type: String, default: null },
+    username: { type: String, default: null },
+    fullName: { type: String, default: null },
+    isSpambot: { type: Boolean, default: false },
+    leadId: { type: String, default: null, index: true },
+    lastMessageAt: { type: Date, default: null },
+    lastMessagePreview: { type: String, default: null },
+    lastMessageDirection: { type: String, enum: ['incoming', 'outgoing'], default: null },
+    unreadCount: { type: Number, default: 0 },
+    readOutboxMaxId: { type: Number, default: 0 },
+    blocked: { type: Boolean, default: false },
+    syncedAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+conversationSchema.index({ accountId: 1, peerId: 1 }, { unique: true });
+export const Conversation = mongoose.model('Conversation', conversationSchema);
+
+const conversationMessageSchema = new Schema(
+  {
+    conversationId: { type: Schema.Types.ObjectId, required: true, ref: 'Conversation', index: true },
+    telegramMessageId: { type: Number, required: true },
+    direction: { type: String, enum: ['incoming', 'outgoing'], required: true },
+    kind: { type: String, enum: ['text', 'photo', 'video', 'audio', 'voice', 'document'], required: true },
+    text: { type: String, default: null },
+    caption: { type: String, default: null },
+    previewText: { type: String, default: null },
+    sentAt: { type: Date, default: null },
+    isRead: { type: Boolean, default: true },
+    mediaUrl: { type: String, default: null },
+    mimeType: { type: String, default: null },
+    fileName: { type: String, default: null },
+  },
+  { timestamps: false }
+);
+conversationMessageSchema.index({ conversationId: 1, telegramMessageId: 1 }, { unique: true });
+export const ConversationMessage = mongoose.model('ConversationMessage', conversationMessageSchema);
+
 const sendJobSchema = new Schema(
   {
     cycleId: { type: String, required: true, index: true },
@@ -257,7 +304,6 @@ const settingsSchema = new Schema(
     outreach: {
       defaultDailyLimit: { type: Number, default: 3 },
       riskThresholdAbove: { type: Number, default: 5 },
-      leadsPerAccountPerDay: { type: Number, default: 3 },
     },
     scheduler: {
       cycleHours: { type: Number, default: 24 },
@@ -273,6 +319,7 @@ const schedulerStateSchema = new Schema(
   {
     key: { type: String, required: true, unique: true, default: 'outreach' },
     currentCycleId: { type: String, default: null },
+    lastPlannedDefaultDailyLimit: { type: Number, default: null },
     cycleStartedAt: { type: Date, default: null },
     lastTickAt: { type: Date, default: null },
     lockOwner: { type: String, default: null },

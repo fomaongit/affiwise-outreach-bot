@@ -50,13 +50,14 @@ function sameTelegramUsername(first, second) {
 }
 
 export default function LeadsPage() {
-  const [leads, setLeads] = useState([]);
-  const [total, setTotal] = useState(0);
+  const initialLeads = api.getCached('/leads?page=1&limit=10');
+  const [leads, setLeads] = useState(() => initialLeads?.items || []);
+  const [total, setTotal] = useState(() => initialLeads?.total || 0);
   const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
+  const [pages, setPages] = useState(() => initialLeads?.pages || 1);
   const [status, setStatus] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(() => !initialLeads);
+  const [loaded, setLoaded] = useState(() => Boolean(initialLeads));
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState(null);
@@ -75,14 +76,23 @@ export default function LeadsPage() {
 
   async function load(targetPage = page) {
     const version = ++loadVersion.current;
-    setLoading(true);
-    setLoaded(false);
+    const params = new URLSearchParams({ page: String(targetPage), limit: '10' });
+    if (status) params.set('status', status);
+    const path = `/leads?${params.toString()}`;
+    const cached = api.getCached(path);
+    if (cached) {
+      setLeads(cached.items || []);
+      setTotal(cached.total || 0);
+      setPages(cached.pages || 1);
+      setLoaded(true);
+      setLoading(false);
+    } else {
+      setLoading(true);
+      setLoaded(false);
+    }
     setError(null);
     try {
-      const params = new URLSearchParams({ page: String(targetPage), limit: '10' });
-      if (status) params.set('status', status);
-      const qs = `?${params.toString()}`;
-      const data = await api.get(`/leads${qs}`);
+      const data = await api.get(path);
       if (version !== loadVersion.current) return;
       setLeads(data.items);
       setTotal(data.total);

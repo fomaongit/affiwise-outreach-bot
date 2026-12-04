@@ -84,20 +84,21 @@ const IGNORED_ICON = (
 );
 
 export default function HomePage() {
-  const [stats, setStats] = useState(null);
-  const [quantity, setQuantity] = useState(null);
-  const [running, setRunning] = useState(false);
+  const initialStats = api.getCached('/home/stats');
+  const [stats, setStats] = useState(() => initialStats ?? null);
+  const [quantity, setQuantity] = useState(() => api.getCached('/analytics/quantity') ?? null);
+  const [running, setRunning] = useState(() => Boolean(initialStats?.outreachRunning));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [startMsg, setStartMsg] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null); // null | 'start' | 'stop'
   const loadVersion = useRef(0);
 
-  async function load() {
+  async function load({ force = false } = {}) {
     const version = ++loadVersion.current;
     const [statsResult, quantityResult] = await Promise.allSettled([
-      api.get('/home/stats'),
-      api.get('/analytics/quantity'),
+      api.get('/home/stats', { force }),
+      api.get('/analytics/quantity', { force }),
     ]);
     if (version !== loadVersion.current) return;
 
@@ -116,7 +117,7 @@ export default function HomePage() {
 
   useEffect(() => {
     load();
-    const id = setInterval(load, 15000);
+    const id = setInterval(() => load({ force: true }), 15000);
     return () => clearInterval(id);
   }, []);
 

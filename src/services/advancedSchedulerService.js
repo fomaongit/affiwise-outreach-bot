@@ -140,7 +140,6 @@ export async function randomlyHoldAccounts(quantity) {
 export async function listMasterSchedulerAccounts({ page, limit } = {}) {
   const paging = pageOptions(page, limit);
   const settings = await getSettings();
-  const configuredLimit = Math.max(1, Number(settings?.outreach?.leadsPerAccountPerDay || 3));
   const filter = {
     status: 'active',
     session: { $ne: null },
@@ -193,10 +192,7 @@ export async function listMasterSchedulerAccounts({ page, limit } = {}) {
       id: String(account._id),
       number: account.number,
       username: account.username,
-      dailyLimit: Math.min(
-        Math.max(1, Number(account.outreach?.dailyLimit || settings?.outreach?.defaultDailyLimit || 3)),
-        configuredLimit
-      ),
+      dailyLimit: Math.max(1, Number(account.outreach?.dailyLimit || settings?.outreach?.defaultDailyLimit || 3)),
       masterSchedule: {
         enabled: Boolean(account.masterSchedule?.enabled),
         slots: (account.masterSchedule?.slots || []).map((slot) => {
@@ -301,9 +297,7 @@ export async function saveMasterSchedule(accountId, slots) {
 
   const settings = await getSettings();
   const accountLimit = Math.max(1, Number(account.outreach?.dailyLimit || settings?.outreach?.defaultDailyLimit || 3));
-  const configuredLimit = Math.max(1, Number(settings?.outreach?.leadsPerAccountPerDay || 3));
-  const limit = Math.min(accountLimit, configuredLimit);
-  if (slots.length > limit) throw httpError(400, `This account can schedule at most ${limit} message(s) per day.`);
+  if (slots.length > accountLimit) throw httpError(400, `This account can schedule at most ${accountLimit} message(s) per day.`);
 
   const now = new Date();
   const prepared = slots.map((slot) => {

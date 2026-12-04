@@ -84,7 +84,7 @@ export default function SettingsPage() {
     try {
       const data = await api.put('/settings/outreach', outreach);
       setOutreach(data.outreach);
-      setSaved('Outreach settings saved.');
+      setSaved(`Saved. ${data.plan.queued} messages queued (target ${data.plan.target}).`);
       setTimeout(() => setSaved(null), 2000);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
@@ -147,7 +147,7 @@ export default function SettingsPage() {
         <h2>Outreach limits</h2>
         {loading || !loaded || !outreach ? (
           <div className="row">
-            {Array.from({ length: 3 }, (_, index) => (
+            {Array.from({ length: 2 }, (_, index) => (
               <div className="field" key={index}><Skeleton width={130} height={12} /><Skeleton height={40} /></div>
             ))}
           </div>
@@ -156,21 +156,16 @@ export default function SettingsPage() {
             <div className="row">
               <label className="field">
                 <span>Messages per account / day</span>
-                <input type="number" min="1" value={outreach.defaultDailyLimit}
+                <input type="number" min="1" step="1" value={outreach.defaultDailyLimit}
                   onChange={(e) => setOutreach((s) => ({ ...s, defaultDailyLimit: Math.max(1, Number(e.target.value) || 1) }))} />
               </label>
               <label className="field">
-                <span>Risky above</span>
-                <input type="number" min="1" value={outreach.riskThresholdAbove}
+                <span>Safety warning above</span>
+                <input type="number" min="1" step="1" value={outreach.riskThresholdAbove}
                   onChange={(e) => setOutreach((s) => ({ ...s, riskThresholdAbove: Math.max(1, Number(e.target.value) || 1) }))} />
               </label>
-              <label className="field">
-                <span>Leads per account / day</span>
-                <input type="number" min="1" value={outreach.leadsPerAccountPerDay}
-                  onChange={(e) => setOutreach((s) => ({ ...s, leadsPerAccountPerDay: Math.max(1, Number(e.target.value) || 1) }))} />
-              </label>
             </div>
-            {risky && <div className="alert warn">Risky: {outreach.defaultDailyLimit}/day exceeds the safe threshold of {outreach.riskThresholdAbove}. Keep at or below 5 for safety.</div>}
+            {risky && <div className="alert warn">Risky: {outreach.defaultDailyLimit} messages/day exceeds your warning threshold of {outreach.riskThresholdAbove}.</div>}
             <div className="actions"><button className="primary" onClick={saveOutreach} disabled={busy}>Save settings</button></div>
           </>
         )}
