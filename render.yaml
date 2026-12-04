@@ -1,0 +1,25 @@
+# https://render.com/docs/blueprint-spec
+# Runtime is Node (Bun is bundled on Node when bun.lock / .bun-version exist).
+# https://render.com/docs/bun-version
+# https://bun.com/guides/deployment/render
+services:
+  - type: web
+    name: affiwise-outreach-bot
+    runtime: node
+    buildCommand: bun install && bun run build
+    startCommand: bun start
+    envVars:
+      - key: BUN_VERSION
+        value: "1.4.5"
+      - key: BOT_TOKEN
+        sync: false
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: ADMIN_USERNAMES
+        sync: false
+      - key: CLAUDE_API_KEY
+        sync: false

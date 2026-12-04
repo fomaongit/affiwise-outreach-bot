@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.local
+proxies.txt
+proxies.csv
+*.log
+.DS_Store
+web/dist/
+web/node_modules/
+.tmp/
+/tmp_*

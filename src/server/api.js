@@ -1,0 +1,468 @@
+import { Router } from 'express';
+import { PROVIDER_IDS } from '../config.js';
+import { PurchaseOrder, Lead, SendJob, Admin, Account } from '../models/db.js';
+import {
+  getProviderStates,
+  getStocks,
+  getBalances,
+  setApiKey,
+  invalidateStock,
+} from '../services/providerService.js';
+import { buildQuote } from '../services/purchaseService.js';
+import { createOrderFromQuote, runOrder, getOrderRuntime, cancelOrder } from '../services/buyEngine.js';
+import {
+  getSettings,
+  getOverview,
+  getQuantityAnalytics,
+  getMetadataAnalytics,
+  listAccounts,
+  deleteAccounts,
+  getOrders,
+} from '../services/accountService.js';
+import { proxyPoolSummary, invalidateProxyPool, addProxies, removeProxy, listProxies, seedFromFile } from '../services/proxyService.js';
+import { getVariantRequiredFields, normalizeVariant } from '../services/outreachTemplates.js';
+import { extractTelegramUsername, parseLeadCsv } from '../services/leadImport.js';
+import { importLeadRows } from '../services/leadImportService.js';
+import {
+  runSchedulerTick,
+  getSchedulerModes,
+  setSchedulerMode,
+} from '../scheduler/scheduler.js';
+import { getHomeOutreachMetrics } from '../services/outreachMetrics.js';
+import {
+  listHoldAccounts,
+  setAccountOnHold,
+  setAccountsOnHold,
+  randomlyHoldAccounts,
+  listMasterSchedulerAccounts,
+  listUnengagedLeads,
+  saveMasterSchedule,
+} from '../services/advancedSchedulerService.js';
+
+const router = Router();
+
+function asyncRoute(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+function boolParam(value) {
+  return value === true || value === 'true' || value === '1';
+}
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+router.get('/health', (req, res) => {
+  res.json({ ok: true, at: new Date().toISOString() });
+});
+
+router.get('/home/stats', asyncRoute(async (req, res) => {
+  const schedulableAccounts = await Account.find({
+    status: 'active',
+    session: { $ne: null },
+    outreachOnHold: { $ne: true },
+    'proxy.bound': true,
+    'proxy.proxyKey': { $ne: null },
+  }, { _id: 1 }).lean();
+  const schedulableAccountIds = schedulableAccounts.map((account) => String(account._id));
+
+  const [accounts, activeAccounts, outreachMetrics, scheduled, proxies, modes] = await Promise.all([
+    Account.countDocuments({}),
+    Account.countDocuments({ status: 'active' }),
+    getHomeOutreachMetrics(),
+    SendJob.countDocuments({
+      scheduleType: { $ne: 'master' },
+      status: 'pending',
+      accountId: { $in: schedulableAccountIds },
+    }),
+    proxyPoolSummary(),
+    getSchedulerModes(),
+  ]);
+
+  res.json({
+    outreachRunning: modes.outreachEnabled,
+    masterSchedulerRunning: modes.masterSchedulerEnabled,
+    counts: {
+      accounts,
+      activeAccounts,
+      sentSoFar: outreachMetrics.sentSoFar,
+      sentToday: outreachMetrics.sentToday,
+      repliesSoFar: outreachMetrics.repliesSoFar,
+      repliesToday: outreachMetrics.repliesToday,
+      positiveRepliesSoFar: outreachMetrics.positiveRepliesSoFar,
+      positiveRepliesToday: outreachMetrics.positiveRepliesToday,
+      negativeRepliesSoFar: outreachMetrics.negativeRepliesSoFar,
+      negativeRepliesToday: outreachMetrics.negativeRepliesToday,
+      ignoredSoFar: outreachMetrics.ignoredSoFar,
+      scheduled,
+    },
+    pendingProxies: proxies?.unboundAccounts || 0,
+    proxiesNeeded: proxies?.proxiesNeeded || 0,
+  });
+}));
+
+router.post('/outreach/start', asyncRoute(async (req, res) => {
+  const modes = await setSchedulerMode('outreach', true);
+  res.json({ ok: true, running: modes.outreachEnabled, ...modes });
+}));
+
+router.post('/outreach/stop', asyncRoute(async (req, res) => {
+  const modes = await setSchedulerMode('outreach', false);
+  res.json({ ok: true, running: modes.outreachEnabled, ...modes });
+}));
+
+router.get('/overview', asyncRoute(async (req, res) => {
+  res.json(await getOverview());
+}));
+
+router.get('/providers', asyncRoute(async (req, res) => {
+  const [states, balances] = await Promise.all([getProviderStates(), getBalances()]);
+  res.json({ providers: states, balances });
+}));
+
+router.put('/providers/:providerId/key', asyncRoute(async (req, res) => {
+  const { providerId } = req.params;
+  if (!PROVIDER_IDS.includes(providerId)) return res.status(404).json({ error: 'unknown_provider' });
+  const { apiKey } = req.body || {};
+  await setApiKey(providerId, apiKey);
+  invalidateStock(providerId);
+  res.json({ ok: true, providers: await getProviderStates() });
+}));
+
+router.get('/admins', asyncRoute(async (req, res) => {
+  const admins = await Admin.find({}).sort({ createdAt: 1 }).lean();
+  res.json({
+    admins: admins.map((admin) => ({
+      id: String(admin._id),
+      userId: admin.userId,
+      username: admin.username,
+      createdAt: admin.createdAt,
+    })),
+  });
+}));
+
+router.post('/admins', asyncRoute(async (req, res) => {
+  const { userId, username } = req.body || {};
+  const cleanUserId = userId ? String(userId).trim() : null;
+  const cleanUsername = username ? String(username).trim().replace(/^@/, '').toLowerCase() : null;
+  if (!cleanUserId && !cleanUsername) return res.status(400).json({ error: 'userId_or_username_required' });
+
+  const existing = await Admin.findOne({
+    $or: [cleanUserId ? { userId: cleanUserId } : {}, cleanUsername ? { username: cleanUsername } : {}].filter(Boolean),
+  }).lean();
+  if (existing) {
+    return res.status(409).json({ error: 'admin_already_exists' });
+  }
+
+  const admin = await Admin.create({ userId: cleanUserId, username: cleanUsername });
+  res.status(201).json({ ok: true, admin: { id: String(admin._id), userId: admin.userId, username: admin.username } });
+}));
+
+router.delete('/admins/:id', asyncRoute(async (req, res) => {
+  const result = await Admin.deleteOne({ _id: req.params.id });
+  if (!result.deletedCount) return res.status(404).json({ error: 'not_found' });
+  res.json({ ok: true });
+}));
+
+router.get('/stock', asyncRoute(async (req, res) => {
+  const force = boolParam(req.query.force);
+  const stocks = await getStocks({ force });
+  res.json({
+    stocks: PROVIDER_IDS.reduce((acc, providerId) => {
+      const stock = stocks[providerId];
+      acc[providerId] = {
+        provider: providerId,
+        keySet: stock.keySet,
+        error: stock.error,
+        entries: stock.entries,
+      };
+      return acc;
+    }, {}),
+  });
+}));
+
+router.post('/quote', asyncRoute(async (req, res) => {
+  const { items, autoProvider = true, forcedProvider = null } = req.body || {};
+  const quote = await buildQuote({ items, autoProvider, forcedProvider });
+  res.json(quote);
+}));
+
+router.post('/orders', asyncRoute(async (req, res) => {
+  const { items, autoProvider = true, forcedProvider = null } = req.body || {};
+  const quote = await buildQuote({ items, autoProvider, forcedProvider });
+  if (!quote.ok) return res.status(400).json(quote);
+  if (!quote.canProceed) {
+    return res.status(409).json({ error: 'cannot_proceed', quote });
+  }
+  const order = await createOrderFromQuote(quote, { startedBy: req.body?.startedBy || 'miniapp' });
+  res.status(202).json({ ok: true, order: order.toObject(), quote });
+  runOrder(String(order._id)).catch((error) => console.error('[ORDER] run failed:', error.message));
+}));
+
+router.get('/orders', asyncRoute(async (req, res) => {
+  res.json(await getOrders({ limit: req.query.limit }));
+}));
+
+router.get('/orders/:id', asyncRoute(async (req, res) => {
+  const order = await PurchaseOrder.findById(req.params.id).lean();
+  if (!order) return res.status(404).json({ error: 'not_found' });
+  res.json({ order, runtime: getOrderRuntime(req.params.id) });
+}));
+
+router.post('/orders/:id/cancel', asyncRoute(async (req, res) => {
+  const cancelled = cancelOrder(req.params.id);
+  if (!cancelled) {
+    await PurchaseOrder.updateOne(
+      { _id: req.params.id, status: { $in: ['quoted', 'awaiting_funds'] } },
+      { $set: { status: 'cancelled', completedAt: new Date() } }
+    ).catch(() => {});
+  }
+  const order = await PurchaseOrder.findById(req.params.id).lean();
+  res.json({ ok: true, cancelled, order });
+}));
+
+router.get('/accounts', asyncRoute(async (req, res) => {
+  res.json(await listAccounts({
+    page: req.query.page,
+    limit: req.query.limit,
+    country: req.query.country,
+    provider: req.query.provider,
+    status: req.query.status,
+    search: req.query.search,
+  }));
+}));
+
+router.get('/accounts/hold-list', asyncRoute(async (req, res) => {
+  res.json(await listHoldAccounts({ page: req.query.page, limit: req.query.limit }));
+}));
+
+router.post('/accounts/hold', asyncRoute(async (req, res) => {
+  const { accountId, accountIds, number, onHold, quantity } = req.body || {};
+  if (quantity != null) {
+    return res.json({ ok: true, ...await randomlyHoldAccounts(quantity) });
+  }
+  if (typeof onHold !== 'boolean') return res.status(400).json({ error: 'onHold_boolean_required' });
+  if (Array.isArray(accountIds)) {
+    return res.json({ ok: true, ...await setAccountsOnHold(accountIds, onHold), onHold });
+  }
+  res.json({ ok: true, ...await setAccountOnHold({ accountId, number, onHold }) });
+}));
+
+router.delete('/accounts/:id', asyncRoute(async (req, res) => {
+  const result = await deleteAccounts([req.params.id]);
+  res.json({ ok: true, ...result });
+}));
+
+router.delete('/accounts', asyncRoute(async (req, res) => {
+  const ids = req.body?.ids;
+  if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'ids_required' });
+  const result = await deleteAccounts(ids);
+  res.json({ ok: true, ...result });
+}));
+
+router.get('/analytics/quantity', asyncRoute(async (req, res) => {
+  res.json(await getQuantityAnalytics({ days: Number(req.query.days) || 14 }));
+}));
+
+router.get('/analytics/metadata', asyncRoute(async (req, res) => {
+  res.json(await getMetadataAnalytics());
+}));
+
+router.get('/proxies', asyncRoute(async (req, res) => {
+  const [summary, list] = await Promise.all([proxyPoolSummary(), listProxies()]);
+  res.json({ ...summary, list });
+}));
+
+router.post('/proxies', asyncRoute(async (req, res) => {
+  const lines = req.body?.lines;
+  if (lines == null) return res.status(400).json({ error: 'lines_required' });
+  const result = await addProxies(lines);
+  const [summary, list] = await Promise.all([proxyPoolSummary(), listProxies()]);
+  res.json({ ok: true, result, summary, list });
+}));
+
+router.delete('/proxies/:key', asyncRoute(async (req, res) => {
+  const key = decodeURIComponent(req.params.key);
+  const result = await removeProxy(key);
+  if (!result.removed && result.reason === 'not_found') return res.status(404).json({ error: 'not_found' });
+  const [summary, list] = await Promise.all([proxyPoolSummary(), listProxies()]);
+  res.json({ ok: true, result, summary, list });
+}));
+
+router.post('/proxies/seed', asyncRoute(async (req, res) => {
+  const result = await seedFromFile();
+  const [summary, list] = await Promise.all([proxyPoolSummary(), listProxies()]);
+  res.json({ ok: true, result, summary, list });
+}));
+
+router.post('/proxies/reload', asyncRoute(async (req, res) => {
+  invalidateProxyPool();
+  res.json(await proxyPoolSummary());
+}));
+
+router.get('/settings', asyncRoute(async (req, res) => {
+  const settings = await getSettings();
+  res.json({
+    outreach: settings.outreach,
+    scheduler: settings.scheduler,
+    riskThresholdAbove: settings.outreach.riskThresholdAbove,
+  });
+}));
+
+router.put('/settings/outreach', asyncRoute(async (req, res) => {
+  const settings = await getSettings();
+  const { defaultDailyLimit, riskThresholdAbove, leadsPerAccountPerDay } = req.body || {};
+  if (defaultDailyLimit != null) settings.outreach.defaultDailyLimit = Math.max(1, Number(defaultDailyLimit));
+  if (riskThresholdAbove != null) settings.outreach.riskThresholdAbove = Math.max(1, Number(riskThresholdAbove));
+  if (leadsPerAccountPerDay != null) settings.outreach.leadsPerAccountPerDay = Math.max(1, Number(leadsPerAccountPerDay));
+  await settings.save();
+  res.json({ ok: true, outreach: settings.outreach });
+}));
+
+router.get('/scheduler/state', asyncRoute(async (req, res) => {
+  const [settings, jobs] = await Promise.all([
+    getSettings(),
+    SendJob.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+  ]);
+  res.json({
+    scheduler: settings.scheduler,
+    jobs: jobs.map((row) => ({ status: row._id || 'pending', count: row.count })),
+  });
+}));
+
+router.post('/scheduler/tick', asyncRoute(async (req, res) => {
+  res.json(await runSchedulerTick({ boot: boolParam(req.query.boot) }));
+}));
+
+router.post('/master-scheduler/control', asyncRoute(async (req, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  if (enabled && !await SendJob.exists({ scheduleType: 'master', status: 'pending' })) {
+    return res.status(409).json({ error: 'no_master_jobs', message: 'Configure at least one account before starting the master scheduler.' });
+  }
+  const modes = await setSchedulerMode('master', enabled);
+  res.json({ ok: true, running: modes.masterSchedulerEnabled, ...modes });
+}));
+
+router.get('/master-scheduler/state', asyncRoute(async (req, res) => {
+  const [modes, configuredAccounts, pendingJobs] = await Promise.all([
+    getSchedulerModes(),
+    Account.countDocuments({ 'masterSchedule.enabled': true }),
+    SendJob.countDocuments({ scheduleType: 'master', status: 'pending' }),
+  ]);
+  res.json({ ...modes, configuredAccounts, pendingJobs });
+}));
+
+router.get('/master-scheduler/accounts', asyncRoute(async (req, res) => {
+  res.json(await listMasterSchedulerAccounts({ page: req.query.page, limit: req.query.limit }));
+}));
+
+router.get('/master-scheduler/leads', asyncRoute(async (req, res) => {
+  res.json(await listUnengagedLeads({
+    page: req.query.page,
+    limit: req.query.limit,
+    search: req.query.search,
+  }));
+}));
+
+router.put('/master-scheduler/accounts/:id', asyncRoute(async (req, res) => {
+  const result = await saveMasterSchedule(req.params.id, req.body?.slots);
+  res.json({ ok: true, ...result });
+}));
+
+router.get('/leads', asyncRoute(async (req, res) => {
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 10));
+  const filter = {};
+  if (req.query.status) filter.status = req.query.status;
+  if (req.query.variant) filter.variant = req.query.variant;
+  if (req.query.language) filter.language = req.query.language;
+  const [items, total] = await Promise.all([
+    Lead.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    Lead.countDocuments(filter),
+  ]);
+  res.json({ items, total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) });
+}));
+
+router.post('/leads', asyncRoute(async (req, res) => {
+  const rawDmLink = String(req.body?.dmLink || '').trim();
+  const handle = extractTelegramUsername(rawDmLink);
+  const channelName = String(req.body?.channelName || '').trim();
+  const niche = String(req.body?.niche || '').trim();
+  const link = String(req.body?.link || '').trim();
+  const language = String(req.body?.language || '').trim();
+  const rawVariant = req.body?.variant ? String(req.body.variant).trim() : '';
+  const variant = normalizeVariant(rawVariant);
+  if (!rawDmLink) {
+    return res.status(400).json({
+      error: 'telegram_dm_link_required',
+      message: 'Enter the Telegram DM username or its t.me link.',
+    });
+  }
+  if (!handle || !/^[a-z0-9_]{5,32}$/.test(handle)) {
+    return res.status(400).json({
+      error: 'invalid_telegram_dm_link',
+      message: 'Enter a valid Telegram username or a t.me link to that username.',
+    });
+  }
+  if (!language) {
+    return res.status(400).json({ error: 'language_required', message: 'Language is required.' });
+  }
+  if (rawVariant && !variant) {
+    return res.status(400).json({
+      error: 'invalid_variant',
+      message: 'Choose one of the listed outreach variants.',
+    });
+  }
+  const requiredFields = getVariantRequiredFields(variant);
+  if (requiredFields.includes('channelName') && !channelName) {
+    return res.status(400).json({
+      error: 'channel_name_required',
+      message: `Channel name is required for variant ${variant || 'automatic assignment'}.`,
+    });
+  }
+  if (requiredFields.includes('niche') && !niche) {
+    return res.status(400).json({
+      error: 'niche_required',
+      message: `Niche is required for variant ${variant || 'automatic assignment'}.`,
+    });
+  }
+
+  const handlePattern = new RegExp(`^${escapeRegex(handle)}$`, 'i');
+  if (await Lead.findOne({ handle: handlePattern }).lean()) {
+    return res.status(409).json({ error: 'handle_already_exists', message: 'A lead with this handle already exists.' });
+  }
+
+  try {
+    const lead = await Lead.create({
+      identifier: handle,
+      type: 'username',
+      handle,
+      channelName: channelName || null,
+      niche: niche || null,
+      link: link || null,
+      language,
+      variant,
+    });
+    return res.status(201).json({ ok: true, lead });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ error: 'handle_already_exists', message: 'A lead with this handle already exists.' });
+    throw error;
+  }
+}));
+
+router.post('/leads/import', asyncRoute(async (req, res) => {
+  const list = Array.isArray(req.body?.leads) ? req.body.leads : [];
+  const csvText = typeof req.body?.csv === 'string' ? req.body.csv : '';
+  const rows = csvText ? parseLeadCsv(csvText) : list;
+  const result = await importLeadRows(rows);
+  if (!result.inserted && !result.duplicates) return res.status(400).json({ error: 'no_valid_leads' });
+  res.json({ ok: true, ...result });
+}));
+
+router.use((error, req, res, next) => {
+  console.error('[API] error:', error.message);
+  res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'internal_error', message: error.message });
+});
+
+export default router;

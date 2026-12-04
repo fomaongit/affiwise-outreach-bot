@@ -1,0 +1,35 @@
+{
+  "name": "affiwise-outreach-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "workspaces": ["web"],
+  "scripts": {
+    "start": "bun src/index.js",
+    "build": "bun run --cwd web build",
+    "postinstall": "node -e \"if (process.env.RENDER) require('child_process').execSync('bun run build', {stdio:'inherit'})\"",
+    "dev": "bun --watch src/index.js",
+    "web:dev": "bun run --cwd web dev",
+    "web:build": "bun run --cwd web build",
+    "dev:all": "bun scripts/dev-all.js",
+    "test": "bun test",
+    "proxies:check": "bun run scripts/check-proxies.js"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.1",
+    "express": "^5.1.0",
+    "libphonenumber-js": "^1.13.17",
+    "mongoose": "^8.18.0",
+    "node-fetch": "^3.3.2",
+    "telegraf": "^4.16.3",
+    "telegram": "^2.26.22"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}
