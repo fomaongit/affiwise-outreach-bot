@@ -147,14 +147,14 @@ export default function HomePage() {
 
   const kpis = [
     {
-      label: 'Sent today',
+      label: 'New leads chat up today',
       value: counts.sentToday ?? 0,
       icon: SENT_ICON,
       tone: 'blue',
       title: 'First messages sent today (UTC). Follow-ups and handover messages are not counted.',
     },
     {
-      label: 'Sent so far',
+      label: 'Leads chat up so far',
       value: counts.sentSoFar ?? 0,
       icon: SENT_ICON,
       tone: 'violet',
@@ -168,7 +168,7 @@ export default function HomePage() {
       title: 'Inbound replies received today (UTC). Positive + negative.',
     },
     {
-      label: 'Replies so far',
+      label: 'Total replies so far',
       value: counts.repliesSoFar ?? 0,
       icon: REPLIES_ICON,
       tone: 'teal',
@@ -203,14 +203,14 @@ export default function HomePage() {
       title: 'Replies that were not explicitly positive, all time.',
     },
     {
-      label: 'Ignored so far',
+      label: 'Leads that have ignored us so far',
       value: counts.ignoredSoFar ?? 0,
       icon: IGNORED_ICON,
       tone: 'rose',
       title: 'Leads who never replied after the full follow-up cadence, or who blocked us before the cadence finished. All time.',
     },
     {
-      label: 'Messages left to be sent today',
+      label: 'New leads left to chat up today',
       value: counts.scheduled ?? 0,
       icon: SCHEDULED_ICON,
       tone: 'pink',
