@@ -51,6 +51,81 @@ function BackIcon() {
   );
 }
 
+function compactPhone(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return raw.replace(/\s+/g, '');
+  return `+${digits.replace(/^00/, '')}`;
+}
+
+function AccountLabel({ account, placeholder = 'Select an account' }) {
+  if (!account) return <span className="conv-account-placeholder">{placeholder}</span>;
+  const phone = compactPhone(account.number);
+  const username = account.username ? `@${account.username}` : '';
+  return (
+    <span className="conv-account-label">
+      {phone && <span className="conv-account-phone">{phone}</span>}
+      {phone && username && <span className="conv-account-gap"> </span>}
+      {username && <span className="conv-account-user">{username}</span>}
+      {!phone && !username && <span className="conv-account-phone">{account.label || account.id}</span>}
+    </span>
+  );
+}
+
+function AccountSelect({ accounts, value, onChange, disabled }) {
+  const wrapRef = useRef(null);
+  const [open, setOpen] = useState(false);
+  const selected = accounts.find((account) => account.id === value) || null;
+
+  useEffect(() => {
+    function onDocClick(event) {
+      if (!wrapRef.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  return (
+    <div className={`conv-account-select ${open ? 'open' : ''} ${disabled ? 'disabled' : ''}`} ref={wrapRef}>
+      <button
+        type="button"
+        className="conv-account-trigger"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <AccountLabel
+          account={selected}
+          placeholder={accounts.length ? 'Select an account' : 'No accounts with conversations'}
+        />
+        <span className="conv-account-caret" aria-hidden="true">▾</span>
+      </button>
+      {open && accounts.length > 0 && (
+        <ul className="conv-account-menu" role="listbox">
+          {accounts.map((account) => (
+            <li key={account.id}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={account.id === value}
+                className={`conv-account-option ${account.id === value ? 'active' : ''}`}
+                onClick={() => {
+                  onChange(account.id);
+                  setOpen(false);
+                }}
+              >
+                <AccountLabel account={account} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export default function ConversationsPage() {
   const [accounts, setAccounts] = useState(null);
   const [accountId, setAccountId] = useState('');
@@ -182,15 +257,15 @@ export default function ConversationsPage() {
     <div className={`page conv-page pane-${pane}`}>
       <div className="card conv-toolbar">
         <div className="conv-toolbar-row">
-          <label className="field conv-account-field">
+          <div className="field conv-account-field">
             <span>Select a bot account to view its conversations with the leads.</span>
-            <select value={accountId} onChange={(event) => setAccountId(event.target.value)} disabled={!accounts?.length}>
-              {!accounts?.length && <option value="">No accounts with conversations</option>}
-              {(accounts || []).map((account) => (
-                <option key={account.id} value={account.id}>{account.label}</option>
-              ))}
-            </select>
-          </label>
+            <AccountSelect
+              accounts={accounts || []}
+              value={accountId}
+              onChange={setAccountId}
+              disabled={!accounts?.length}
+            />
+          </div>
           <button
             className="btn small"
             type="button"

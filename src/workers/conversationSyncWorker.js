@@ -9,6 +9,7 @@ import {
   proxyConfig,
   userDisplayName,
 } from '../services/conversationService.js';
+import { leadDmUsernames } from '../services/leadIdentity.js';
 
 // ---------------------------------------------------------------------------
 // Conversation sync worker
@@ -19,8 +20,8 @@ import {
 // storms, instant load.
 //
 // Scope: only conversations whose other party is either a known lead (matched
-// by @username against the leads collection) or Telegram's SpamBot. Everything
-// else (channels, groups, random DMs, the Telegram service account) is ignored.
+// by the lead's Telegram DM @username) or Telegram's SpamBot. Everything else
+// (channels, groups, random DMs, the Telegram service account) is ignored.
 //
 // Read receipts: an outgoing message is READ when its id is <= the dialog's
 // readOutboxMaxId (the peer's read watermark, exposed by Api.Dialog).
@@ -55,30 +56,13 @@ function cleanHandle(value) {
   return String(value || '').replace(/^@/, '').trim();
 }
 
-// Extract a username from a Telegram DM link (t.me/foo, telegram.me/foo, @foo).
-function usernameFromLink(link) {
-  const value = String(link || '').trim();
-  if (!value) return null;
-  const match = value.match(/(?:t\.me|telegram\.me)\/([a-zA-Z0-9_]{3,})/i);
-  if (match) return match[1].toLowerCase();
-  if (value.startsWith('@')) return value.slice(1).toLowerCase();
-  return null;
-}
-
-// Build a lookup of known leads keyed by @username and by telegram user id.
+// Build a lookup of known leads keyed by Telegram DM @username (never the
+// public channel link) and by telegram user id.
 function buildLeadIndex(leads) {
   const byUsername = new Map();
   const byId = new Map();
   for (const lead of leads) {
-    const candidates = [
-      lead.type === 'username' ? lead.identifier : null,
-      lead.handle,
-      usernameFromLink(lead.link),
-    ]
-      .map((value) => cleanHandle(value).toLowerCase())
-      .filter(Boolean);
-
-    for (const username of candidates) {
+    for (const username of leadDmUsernames(lead)) {
       if (!byUsername.has(username)) byUsername.set(username, lead);
     }
 
@@ -272,7 +256,7 @@ export async function runConversationSync() {
 
     if (!accounts.length) return { accounts: 0, conversations: 0, messages: 0 };
 
-    const leads = await Lead.find({}, { identifier: 1, type: 1, handle: 1, link: 1, telegramUserId: 1 }).lean();
+    const leads = await Lead.find({}, { identifier: 1, type: 1, handle: 1, telegramUserId: 1 }).lean();
     const leadIndex = buildLeadIndex(leads);
 
     const results = await mapWithConcurrency(accounts, ACCOUNT_CONCURRENCY, async (account, index) => {

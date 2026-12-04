@@ -158,18 +158,23 @@ function normalizePhone(value) {
   return input;
 }
 
-// "+1 555 123 4567 @username" — international number then the @handle.
-export function formatAccountLabel(account) {
+function compactPhone(account) {
   const normalized = normalizePhone(account?.number);
-  let intl = normalized;
   try {
     const parsed = normalized ? parsePhoneNumberFromString(normalized) : null;
-    if (parsed) intl = parsed.formatInternational();
+    if (parsed) return parsed.format('E.164');
   } catch {
     /* keep raw */
   }
-  const handle = account?.username ? ` @${account.username}` : '';
-  return `${intl || account?.username || String(account?._id)}${handle}`;
+  return normalized ? String(normalized).replace(/\s+/g, '') : null;
+}
+
+// "+15551234567 @username" — compact international number then the @handle.
+export function formatAccountLabel(account) {
+  const phone = compactPhone(account);
+  const handle = account?.username ? `@${account.username}` : '';
+  if (phone && handle) return `${phone} ${handle}`;
+  return phone || handle || String(account?._id);
 }
 
 // --- DB-backed read API ----------------------------------------------------

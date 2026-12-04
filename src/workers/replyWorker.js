@@ -4,6 +4,11 @@ import { createClient, sleep, markAsRead } from '../helpers/telegram.js';
 import { classifyReply } from '../services/claudeService.js';
 import { resolveLeadPeer, sendHandoverForLead } from '../services/outreachService.js';
 import { replyJobCancellation } from '../scheduler/replyJobState.js';
+import {
+  buildUsernameChatIndex,
+  chatMatchesLeadDm,
+  findLeadChatroom,
+} from '../services/leadIdentity.js';
 
 // ---------------------------------------------------------------------------
 // Reply worker
@@ -11,9 +16,11 @@ import { replyJobCancellation } from '../scheduler/replyJobState.js';
 // A stable, DB-backed reconciliation worker for detecting lead replies.
 //
 // Every cycle, for each account that has pending outreach, it fetches the
-// account's chatrooms (getDialogs) and inspects the LAST message of each chat.
-// If that message is INCOMING (from the lead, not from us) and newer than the
-// outbound watermark, it is a reply. Replies are persisted durably to the DB
+// account's chatrooms (getDialogs) and inspects the LAST message of each chat
+// whose @username matches that lead's Telegram DM link. SpamBot, Telegram
+// service/OTP chats, and numeric channel-id collisions are ignored. If that
+// message is INCOMING (from the lead, not from us) and newer than the outbound
+// watermark, it is a reply. Replies are persisted durably to the DB
 // (watermark message ids), so restarts can never double-fire the handover.
 //
 // Classification is AI-only (Claude): positive / neutral / stop — never regex.
@@ -53,37 +60,10 @@ function isOutgoing(message, myUserId) {
   return sender != null && String(sender) === String(myUserId);
 }
 
-function cleanHandle(value) {
-  return String(value || '').replace(/^@/, '').trim();
-}
-
-// Build an index of chatrooms keyed by username and by peer id.
-function buildChatroomIndex(dialogs) {
-  const byUsername = new Map();
-  const byId = new Map();
-  for (const dialog of dialogs) {
-    const entity = dialog.entity || {};
-    const username = entity.username ? String(entity.username).toLowerCase() : null;
-    if (username) byUsername.set(username, dialog);
-    const id = entity.id != null ? String(entity.id) : dialog.id != null ? String(dialog.id) : null;
-    if (id) byId.set(id, dialog);
-  }
-  return { byUsername, byId };
-}
-
-// Find the chatroom for a lead using its identifier / handle / channelId.
-function findChatroom(index, lead) {
-  const handles = [lead.telegramUserId, lead.identifier, lead.handle, lead.channelId].map(cleanHandle).filter(Boolean);
-  for (const handle of handles) {
-    if (/^\d+$/.test(handle)) {
-      if (index.byId.has(handle)) return index.byId.get(handle);
-      if (index.byId.has(`-${handle}`)) return index.byId.get(`-${handle}`);
-    } else {
-      const username = handle.toLowerCase();
-      if (index.byUsername.has(username)) return index.byUsername.get(username);
-    }
-  }
-  return null;
+function senderMatchesChat(message, entity) {
+  const sender = messageSenderId(message);
+  if (sender == null || entity?.id == null) return true;
+  return String(sender) === String(entity.id);
 }
 
 // Resolve the newest incoming message for a lead that is newer than our
@@ -93,8 +73,10 @@ function findChatroom(index, lead) {
 async function detectReply({ client, chatroom, lead, myUserId }) {
   const outboundId = Number(lead.lastOutboundMessageId || 0);
   const lastProcessed = Number(lead.lastIncomingMessageId || 0);
-  const isCandidate = (message) =>
+  const isCandidate = (message, entity) =>
     message != null &&
+    chatMatchesLeadDm(entity, lead) &&
+    senderMatchesChat(message, entity) &&
     !isOutgoing(message, myUserId) &&
     String(message.message || '').trim().length > 0 &&
     Number(message.id) > outboundId &&
@@ -102,15 +84,16 @@ async function detectReply({ client, chatroom, lead, myUserId }) {
 
   if (chatroom?.message) {
     // The chatroom's last message is authoritative: if it's ours, they haven't replied.
-    return isCandidate(chatroom.message) ? chatroom.message : null;
+    return isCandidate(chatroom.message, chatroom.entity) ? chatroom.message : null;
   }
 
   const peer = await resolveLeadPeer(client, lead);
   if (!peer) return null;
   try {
     const entity = await client.getEntity(peer);
+    if (!chatMatchesLeadDm(entity, lead)) return null;
     const messages = await client.getMessages(entity, { limit: FALLBACK_FETCH_LIMIT });
-    const incoming = messages.filter(isCandidate).sort((a, b) => Number(b.id) - Number(a.id));
+    const incoming = messages.filter((message) => isCandidate(message, entity)).sort((a, b) => Number(b.id) - Number(a.id));
     return incoming[0] || null;
   } catch {
     return null;
@@ -243,10 +226,10 @@ async function scanAccount({ accountId, leads }) {
     const me = await client.getMe();
     const myUserId = me?.id ?? null;
 
-    let chatroomIndex = { byUsername: new Map(), byId: new Map() };
+    let chatroomIndex = { byUsername: new Map() };
     try {
       const dialogs = await client.getDialogs({ limit: DIALOG_LIMIT });
-      chatroomIndex = buildChatroomIndex(dialogs);
+      chatroomIndex = buildUsernameChatIndex(dialogs);
     } catch (error) {
       console.error(`[REPLY] getDialogs failed for account ${accountId}:`, error.message);
     }
@@ -278,7 +261,7 @@ async function scanAccount({ accountId, leads }) {
           console.error(`[REPLY] queued handover for lead ${lead._id} failed:`, error.message);
         }
       }
-      const chatroom = findChatroom(chatroomIndex, lead);
+      const chatroom = findLeadChatroom(chatroomIndex, lead);
       const message = await detectReply({ client, chatroom, lead, myUserId });
       if (message) {
         const outcome = await handleReply({

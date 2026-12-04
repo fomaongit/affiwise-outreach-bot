@@ -1505,6 +1505,80 @@ tbody tr:hover { background: var(--surface-2); }
 .conv-toolbar { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
 .conv-toolbar-row { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 .conv-account-field { flex: 1; min-width: 220px; }
+.conv-account-field > span {
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.conv-account-select { position: relative; width: 100%; }
+.conv-account-select.disabled { opacity: 0.65; }
+.conv-account-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 11px 14px;
+  font-size: 14px;
+  font-family: var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+.conv-account-select.open .conv-account-trigger,
+.conv-account-trigger:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--surface);
+  outline: none;
+}
+.conv-account-caret { color: var(--muted); font-size: 12px; }
+.conv-account-label { display: inline-flex; align-items: baseline; min-width: 0; }
+.conv-account-phone {
+  color: var(--t-cyan);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.conv-account-user {
+  color: var(--accent);
+  font-weight: 600;
+}
+.conv-account-placeholder { color: var(--muted); }
+.conv-account-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  max-height: 280px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
+  z-index: 120;
+}
+.conv-account-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.conv-account-option:hover,
+.conv-account-option.active { background: var(--accent-soft); }
 
 .conv-body {
   display: grid;
