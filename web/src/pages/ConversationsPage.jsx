@@ -195,7 +195,7 @@ function AccountLabel({ account, placeholder = 'Select an account', avatarUrl })
 
 function avatarUrlFor(accountId) {
   if (!accountId) return null;
-  return resolveApiUrl(`/conversations/account-avatar?accountId=${encodeURIComponent(accountId)}`);
+  return resolveApiUrl(`/api/conversations/account-avatar?accountId=${encodeURIComponent(accountId)}`);
 }
 
 function AccountSelect({ accounts, value, onChange, disabled }) {

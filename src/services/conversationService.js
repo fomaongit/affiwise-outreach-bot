@@ -441,7 +441,7 @@ export async function getAccountAvatar(accountId) {
   return withClient(accountId, async (client) => {
     try {
       const buffer = await client.downloadProfilePhoto('me');
-      if (!buffer || typeof buffer === 'string') return null;
+      if (!buffer || typeof buffer === 'string' || buffer.length === 0) return null;
       return { buffer, mimeType: 'image/jpeg' };
     } catch {
       return null;

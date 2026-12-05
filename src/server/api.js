@@ -545,7 +545,7 @@ router.get('/conversations/account-avatar', asyncRoute(async (req, res) => {
   if (!accountId) return res.status(400).json({ error: 'account_id_required' });
 
   const avatar = await getAccountAvatar(accountId);
-  if (!avatar?.buffer) return res.status(404).json({ error: 'avatar_not_found' });
+  if (!avatar?.buffer?.length) return res.status(404).json({ error: 'avatar_not_found' });
 
   res.setHeader('Content-Type', avatar.mimeType || 'image/jpeg');
   res.setHeader('Cache-Control', 'private, max-age=3600');
