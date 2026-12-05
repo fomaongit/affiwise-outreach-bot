@@ -28,6 +28,7 @@ import {
   listAccountConversations,
   listLeadReplies,
   getConversationMessages,
+  refreshConversation,
   getMessageMedia,
   getAccountAvatar,
   sendConversationMessage,
@@ -512,6 +513,15 @@ router.get('/conversations/messages', asyncRoute(async (req, res) => {
   const accessHash = req.query.accessHash ? String(req.query.accessHash).trim() : null;
   if (!accountId || !peerId) return res.status(400).json({ error: 'account_and_peer_required' });
   res.json(await getConversationMessages({ accountId, peerId, accessHash, limit: req.query.limit }));
+}));
+
+// Force-pull one conversation from Telegram (near-real-time refresh of the
+// chat the dashboard is currently showing).
+router.post('/conversations/refresh', asyncRoute(async (req, res) => {
+  const accountId = String(req.body?.accountId || '').trim();
+  const peerId = String(req.body?.peerId || '').trim();
+  if (!accountId || !peerId) return res.status(400).json({ error: 'account_and_peer_required' });
+  res.json(await refreshConversation({ accountId, peerId }));
 }));
 
 router.get('/conversations/media', asyncRoute(async (req, res) => {

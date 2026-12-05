@@ -1,10 +1,26 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, resolveApiUrl } from '../api.js';
 import Skeleton from '../components/Skeleton.jsx';
 
 const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const listDateFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+
+// Cheap equality so live polling doesn't re-render (and re-scroll) when
+// nothing actually changed.
+function sameThread(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  if (a.length === 0) return true;
+  if (a[0].id !== b[0].id) return false;
+  const lastA = a[a.length - 1];
+  const lastB = b[b.length - 1];
+  if (lastA.id !== lastB.id) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].isRead !== b[i].isRead) return false;
+  }
+  return true;
+}
 
 function formatTime(value) {
   if (!value) return '';
@@ -251,6 +267,13 @@ export default function ConversationsPage({ target = null }) {
   // after sending (keep the open conversation).
   const didInitRef = useRef(false);
   const prevAccountIdRef = useRef(accountId);
+  const prevMessageCountRef = useRef(0);
+
+  // Live-refresh plumbing (reads current values without restarting pollers).
+  const selectedRef = useRef(null);
+  const accountIdRef = useRef(accountId);
+  const liveInFlightRef = useRef(false);
+  const livePendingRef = useRef(false);
 
   // Load the list of bot accounts that have at least one conversation.
   useEffect(() => {
@@ -344,11 +367,77 @@ export default function ConversationsPage({ target = null }) {
     return () => { cancelled = true; };
   }, [accountId, selected, reloadKey]);
 
-  // Keep the thread pinned to the newest message.
+  // Keep current values available to the live poller without restarting it.
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
+  useEffect(() => { accountIdRef.current = accountId; }, [accountId]);
+
+  // Pull the open conversation straight from Telegram (near-real-time).
+  // If a refresh is already running we queue exactly one follow-up pass, so a
+  // send that lands mid-refresh is still picked up immediately afterwards.
+  const refreshLive = useCallback(async () => {
+    const conversation = selectedRef.current;
+    const account = accountIdRef.current;
+    if (!conversation || !account) return;
+    if (liveInFlightRef.current) { livePendingRef.current = true; return; }
+    liveInFlightRef.current = true;
+    try {
+      const data = await api.post('/conversations/refresh', { accountId: account, peerId: conversation.id });
+      // Bail if the user moved on while we were waiting.
+      if (selectedRef.current?.id === conversation.id && accountIdRef.current === account) {
+        const next = data?.messages || [];
+        setMessages((prev) => (sameThread(prev, next) ? prev : next));
+        setBlocked(Boolean(data?.blocked));
+        const latest = next[next.length - 1];
+        if (latest) {
+          setConversations((prev) => prev.map((item) => (item.id === conversation.id
+            ? {
+              ...item,
+              lastMessagePreview: latest.previewText ?? item.lastMessagePreview,
+              lastMessageAt: latest.sentAt ?? item.lastMessageAt,
+              lastMessageDirection: latest.direction,
+            }
+            : item)));
+        }
+      }
+    } catch {
+      // Offline / no session / rate-limited — keep showing the stored view.
+    } finally {
+      liveInFlightRef.current = false;
+    }
+    if (livePendingRef.current) {
+      livePendingRef.current = false;
+      refreshLive();
+    }
+  }, []);
+
+  // Poll the open conversation every few seconds (paused when the tab is
+  // hidden) so replies — like an instant SpamBot response — show up promptly.
+  useEffect(() => {
+    if (!accountId || !selected) return undefined;
+    let cancelled = false;
+    let timer = null;
+    const tick = async () => {
+      if (cancelled) return;
+      const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+      if (visible) await refreshLive();
+      if (!cancelled) timer = setTimeout(tick, 12000);
+    };
+    // Quick first pass so a freshly opened chat is current right away.
+    timer = setTimeout(tick, 800);
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [accountId, selected?.id, refreshLive]);
+
+  // Keep the thread pinned to the newest message, but don't yank the user back
+  // down while they're reading older messages.
   useEffect(() => {
     const node = threadRef.current;
     if (!node || msgLoading) return;
-    node.scrollTop = node.scrollHeight;
+    const count = messages.length;
+    const previous = prevMessageCountRef.current;
+    prevMessageCountRef.current = count;
+    if (count === previous && count !== 0) return;
+    const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 140;
+    if (count === 0 || previous === 0 || atBottom) node.scrollTop = node.scrollHeight;
   }, [messages, msgLoading]);
 
   const filtered = useMemo(() => {
@@ -403,6 +492,10 @@ export default function ConversationsPage({ target = null }) {
       });
       resetComposer();
       setReloadKey((key) => key + 1);
+      // Catch instant replies (e.g. SpamBot answering /start) right away.
+      refreshLive();
+      setTimeout(() => refreshLive(), 2000);
+      setTimeout(() => refreshLive(), 5000);
     } catch (error) {
       setComposerError(error.message);
     } finally {

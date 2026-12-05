@@ -6,21 +6,21 @@
 
 :root {
   /* LIGHT THEME (default) */
-  --bg: #f4f5f9;
+  --bg: #e7ebf4;
   --bg-grad: radial-gradient(1000px 500px at 85% -10%, rgba(99, 102, 241, 0.10), transparent 60%),
             radial-gradient(800px 450px at -10% 110%, rgba(236, 72, 153, 0.08), transparent 55%),
-            linear-gradient(180deg, #f4f5f9 0%, #eef0f6 100%);
+            linear-gradient(180deg, #edf0f8 0%, #e1e6f1 100%);
 
   --surface: #ffffff;
   --surface-2: #f7f8fc;
   --surface-3: #eef0f6;
 
-  --border: #e6e8f0;
-  --border-strong: #d4d8e4;
+  --border: #dde1ec;
+  --border-strong: #c7cddd;
 
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
-  --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(15, 23, 42, 0.04);
-  --shadow-lg: 0 4px 16px rgba(15, 23, 42, 0.08), 0 12px 32px rgba(15, 23, 42, 0.06);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.07), 0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 4px 16px rgba(15, 23, 42, 0.09), 0 12px 32px rgba(15, 23, 42, 0.07);
 
   --text: #0f172a;
   --text-2: #334155;

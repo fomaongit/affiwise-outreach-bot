@@ -52,6 +52,9 @@ export function messageKind(message) {
 
 const MEDIA_KINDS = new Set(['photo', 'video', 'audio', 'voice', 'document']);
 
+// Message window pulled during an on-demand live refresh.
+const LIVE_MESSAGE_LIMIT = Math.max(20, Number(process.env.CONVERSATION_MESSAGE_LIMIT || 120));
+
 export function mediaMimeType(message, kind) {
   if (kind === 'photo') return 'image/jpeg';
   const doc = message.document || message.video || message.audio || message.voice;
@@ -314,6 +317,87 @@ export async function getConversationMessages({ accountId, peerId }) {
     })),
     blocked: conversation.blocked,
   };
+}
+
+// --- Live conversation refresh (on demand) ---------------------------------
+
+// Pull one conversation's latest messages straight from Telegram, persist them,
+// and return the stored view. Used by the dashboard to get near-real-time
+// updates for the chat the user is actually looking at (e.g. an instant
+// SpamBot reply) instead of waiting for the background sync worker.
+export async function refreshConversation({ accountId, peerId }) {
+  const accountIdStr = String(accountId);
+  const peerIdStr = String(peerId);
+
+  await withClient(accountIdStr, async (client) => {
+    const existing = await Conversation.findOne({ accountId: accountIdStr, peerId: peerIdStr }).lean();
+    const existingHash = existing?.accessHash || null;
+
+    const peer = buildInputPeer(peerIdStr, existingHash);
+    const me = await client.getMe().catch(() => null);
+    const myUserId = me?.id != null ? String(me.id) : null;
+
+    // Read watermark + unread count for this single peer.
+    let dialog = null;
+    try {
+      const result = await client.invoke(new Api.messages.GetPeerDialogs({ peers: [peer] }));
+      dialog = result?.dialogs?.[0] || null;
+    } catch {
+      dialog = null;
+    }
+    const readOutboxMaxId = Number(dialog?.readOutboxMaxId || 0);
+
+    let entity = null;
+    try {
+      entity = await client.getEntity(peer);
+    } catch {
+      entity = null;
+    }
+    const accessHash = entity?.accessHash != null ? String(entity.accessHash) : existingHash;
+
+    let messages = null;
+    try {
+      messages = await client.getMessages(peer, { limit: LIVE_MESSAGE_LIMIT });
+    } catch {
+      messages = null;
+    }
+
+    const last = Array.isArray(messages) ? messages[0] : null;
+    const conversationDoc = {
+      accessHash,
+      username: entity?.username || existing?.username || null,
+      fullName: entity ? userDisplayName(entity) : (existing?.fullName || null),
+      lastMessageAt: last?.date ? new Date(last.date * 1000) : (existing?.lastMessageAt || null),
+      lastMessagePreview: last ? previewFromMessage(last) : (existing?.lastMessagePreview || null),
+      lastMessageDirection: last ? (last.out ? 'outgoing' : 'incoming') : (existing?.lastMessageDirection || null),
+      unreadCount: Number(dialog?.unreadCount ?? existing?.unreadCount ?? 0),
+      readOutboxMaxId,
+      syncedAt: new Date(),
+    };
+
+    const stored = await Conversation.findOneAndUpdate(
+      { accountId: accountIdStr, peerId: peerIdStr },
+      { $set: conversationDoc },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
+
+    // Only replace the stored window when the fetch actually succeeded.
+    if (Array.isArray(messages)) {
+      const messageDocs = messages
+        .map((message) =>
+          buildMessageData(message, { myUserId, readOutboxMaxId, accountId: accountIdStr, peerId: peerIdStr, accessHash })
+        )
+        .filter(Boolean)
+        .map((data) => ({ ...data, conversationId: stored._id }));
+
+      await ConversationMessage.deleteMany({ conversationId: stored._id });
+      if (messageDocs.length) {
+        await ConversationMessage.insertMany(messageDocs, { ordered: false }).catch(() => {});
+      }
+    }
+  });
+
+  return getConversationMessages({ accountId: accountIdStr, peerId: peerIdStr });
 }
 
 // --- Live media (on demand, only when an attachment is viewed) -------------
