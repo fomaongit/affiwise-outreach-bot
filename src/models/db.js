@@ -267,6 +267,7 @@ const conversationMessageSchema = new Schema(
     previewText: { type: String, default: null },
     sentAt: { type: Date, default: null },
     isRead: { type: Boolean, default: true },
+    replyToMessageId: { type: Number, default: null },
     mediaUrl: { type: String, default: null },
     mimeType: { type: String, default: null },
     fileName: { type: String, default: null },

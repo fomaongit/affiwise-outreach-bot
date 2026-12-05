@@ -51,6 +51,64 @@ function BackIcon() {
   );
 }
 
+function ReplyIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 17l-5-5 5-5" />
+      <path d="M4 12h11a5 5 0 0 1 5 5v1" />
+    </svg>
+  );
+}
+
+function ImageIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9" r="1.6" />
+      <path d="M4 17l4.5-4.5 3 3 3.5-3.5L20 17" />
+    </svg>
+  );
+}
+
+function MicIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0" />
+      <path d="M12 18v3" />
+    </svg>
+  );
+}
+
+function messagePreview(message) {
+  if (!message) return '';
+  if (message.text) return message.text;
+  if (message.caption) return message.caption;
+  return inferTextPreview(message);
+}
+
+function formatDuration(totalSeconds) {
+  const safe = Math.max(0, Math.floor(totalSeconds || 0));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function stripDataUrlPrefix(dataUrl) {
+  const value = String(dataUrl || '');
+  const comma = value.indexOf(',');
+  return comma !== -1 ? value.slice(comma + 1) : value;
+}
+
 function compactPhone(value) {
   const raw = String(value || '').trim();
   if (!raw) return '';
@@ -165,7 +223,21 @@ export default function ConversationsPage() {
   const [syncing, setSyncing] = useState(false);
   const [expandedImage, setExpandedImage] = useState(null);
 
+  // Composer (manual replies)
+  const [composerText, setComposerText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [composerError, setComposerError] = useState(null);
+  const [replyTarget, setReplyTarget] = useState(null);
+  const [pendingImage, setPendingImage] = useState(null);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+
   const threadRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const recorderRef = useRef(null);
+  const recordChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const recordCancelledRef = useRef(false);
 
   // Load the list of bot accounts that have at least one conversation.
   useEffect(() => {
@@ -251,12 +323,162 @@ export default function ConversationsPage() {
     ));
   }, [conversations, search]);
 
+  // Look up quoted messages for reply rendering.
+  const messageById = useMemo(() => {
+    const map = new Map();
+    for (const message of messages) map.set(message.telegramMessageId, message);
+    return map;
+  }, [messages]);
+
+  function resetComposer() {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recordCancelledRef.current = true;
+      recorder.stop();
+    }
+    setComposerText('');
+    setReplyTarget(null);
+    setPendingImage(null);
+    setComposerError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }
+
   function openConversation(conversation) {
     setSelected(conversation);
     setPane('chat');
+    resetComposer();
   }
 
   const activeAccount = accounts?.find((account) => account.id === accountId) || null;
+
+  async function submitMessage(payload) {
+    if (!selected) return;
+    setSending(true);
+    setComposerError(null);
+    try {
+      await api.post('/conversations/send', {
+        accountId,
+        peerId: selected.id,
+        accessHash: selected.accessHash || null,
+        replyToMessageId: replyTarget?.telegramMessageId ?? null,
+        ...payload,
+      });
+      resetComposer();
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      setComposerError(error.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function handleSend() {
+    if (sending || !selected) return;
+    if (pendingImage) {
+      submitMessage({
+        kind: 'photo',
+        text: composerText.trim(),
+        mediaBase64: pendingImage.base64,
+        mimeType: pendingImage.mimeType,
+        fileName: pendingImage.fileName,
+      });
+      return;
+    }
+    const text = composerText.trim();
+    if (text) submitMessage({ kind: 'text', text });
+  }
+
+  async function handlePickImage(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setComposerError(null);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setPendingImage({
+        fileName: file.name,
+        mimeType: file.type || 'image/jpeg',
+        base64: stripDataUrlPrefix(dataUrl),
+        dataUrl,
+      });
+    } catch (error) {
+      setComposerError(error.message);
+    }
+  }
+
+  function clearPendingImage() {
+    setPendingImage(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }
+
+  async function startRecording() {
+    if (sending || !selected) return;
+    setComposerError(null);
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setComposerError('Voice recording is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferred = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm'];
+      const mimeType = preferred.find((type) => MediaRecorder.isTypeSupported?.(type)) || '';
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      recordChunksRef.current = [];
+      recordCancelledRef.current = false;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) recordChunksRef.current.push(event.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        clearInterval(recordTimerRef.current);
+        setRecording(false);
+        setRecordSeconds(0);
+        if (recordCancelledRef.current) {
+          recordChunksRef.current = [];
+          return;
+        }
+        const type = recorder.mimeType || mimeType || 'audio/webm';
+        const blob = new Blob(recordChunksRef.current, { type });
+        recordChunksRef.current = [];
+        if (!blob.size) return;
+        try {
+          const dataUrl = await readFileAsDataUrl(blob);
+          await submitMessage({
+            kind: 'voice',
+            mediaBase64: stripDataUrlPrefix(dataUrl),
+            mimeType: type,
+            fileName: type.includes('ogg') ? 'voice.ogg' : 'voice.webm',
+          });
+        } catch (error) {
+          setComposerError(error.message);
+        }
+      };
+
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = setInterval(() => setRecordSeconds((value) => value + 1), 1000);
+    } catch {
+      setComposerError('Microphone access was denied.');
+    }
+  }
+
+  function stopRecording(shouldSend = true) {
+    recordCancelledRef.current = !shouldSend;
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+  }
+
+  // Stop any in-flight recording when leaving the page.
+  useEffect(() => () => {
+    clearInterval(recordTimerRef.current);
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recordCancelledRef.current = true;
+      recorder.stop();
+    }
+  }, []);
 
   async function triggerSync() {
     setSyncing(true);
@@ -417,9 +639,27 @@ export default function ConversationsPage() {
             {!msgLoading && !msgError && selected && messages.map((message) => {
               const outgoing = message.direction === 'outgoing';
               const mediaSrc = resolveApiUrl(message.mediaUrl);
+              const quoted = message.replyToMessageId ? messageById.get(message.replyToMessageId) : null;
               return (
                 <div key={message.id} className={`conv-msg ${outgoing ? 'outgoing' : 'incoming'}`}>
+                  <button
+                    type="button"
+                    className="conv-msg-reply"
+                    title="Reply"
+                    aria-label="Reply to this message"
+                    onClick={() => setReplyTarget(message)}
+                  >
+                    <ReplyIcon />
+                  </button>
                   <div className={`conv-bubble ${outgoing ? 'outgoing' : 'incoming'} ${message.mediaUrl ? 'has-media' : ''}`}>
+                    {quoted && (
+                      <div className="conv-quote">
+                        <span className="conv-quote-name">
+                          {quoted.direction === 'outgoing' ? 'You' : (selected.fullName || 'Them')}
+                        </span>
+                        <span className="conv-quote-text">{messagePreview(quoted)}</span>
+                      </div>
+                    )}
                     {message.kind === 'photo' && mediaSrc && (
                       <button
                         type="button"
@@ -465,7 +705,107 @@ export default function ConversationsPage() {
             })}
           </div>
 
-          <div className="conv-readonly">Read-only — messages are shown for reference only.</div>
+          {selected && (
+            <div className="conv-composer">
+              {composerError && <div className="alert error small conv-composer-error">{composerError}</div>}
+
+              {replyTarget && (
+                <div className="conv-reply-banner">
+                  <span className="conv-reply-banner-bar" aria-hidden="true" />
+                  <span className="conv-reply-banner-body">
+                    <span className="conv-reply-banner-name">
+                      {replyTarget.direction === 'outgoing' ? 'You' : (selected.fullName || 'Them')}
+                    </span>
+                    <span className="conv-reply-banner-text">{messagePreview(replyTarget)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="conv-composer-x"
+                    onClick={() => setReplyTarget(null)}
+                    aria-label="Cancel reply"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {pendingImage && (
+                <div className="conv-attach-preview">
+                  <img src={pendingImage.dataUrl} alt="Attachment preview" />
+                  <button
+                    type="button"
+                    className="conv-composer-x"
+                    onClick={clearPendingImage}
+                    aria-label="Remove attachment"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {recording ? (
+                <div className="conv-recording">
+                  <span className="conv-recording-dot" aria-hidden="true" />
+                  <span className="conv-recording-time">{formatDuration(recordSeconds)}</span>
+                  <span className="conv-recording-hint">Recording voice note…</span>
+                  <button type="button" className="btn small" onClick={() => stopRecording(false)}>Cancel</button>
+                  <button type="button" className="btn small primary" onClick={() => stopRecording(true)}>Send</button>
+                </div>
+              ) : (
+                <div className="conv-composer-row">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={handlePickImage}
+                  />
+                  <button
+                    type="button"
+                    className="conv-icon-btn"
+                    title="Attach image"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={sending || blocked}
+                    aria-label="Attach image"
+                  >
+                    <ImageIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className="conv-icon-btn"
+                    title="Record voice note"
+                    onClick={startRecording}
+                    disabled={sending || blocked}
+                    aria-label="Record voice note"
+                  >
+                    <MicIcon />
+                  </button>
+                  <textarea
+                    className="conv-composer-input"
+                    rows={1}
+                    placeholder={pendingImage ? 'Add a caption (optional)…' : (blocked ? 'This lead has blocked the account.' : 'Type a message…')}
+                    value={composerText}
+                    disabled={sending || blocked}
+                    onChange={(event) => setComposerText(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault();
+                        handleSend();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn primary small conv-send-btn"
+                    onClick={handleSend}
+                    disabled={sending || blocked || (!composerText.trim() && !pendingImage)}
+                  >
+                    {sending ? 'Sending…' : 'Send'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </section>
       </div>
 

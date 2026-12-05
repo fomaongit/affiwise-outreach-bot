@@ -1,4 +1,5 @@
 import { Api } from 'telegram/tl/index.js';
+import { CustomFile } from 'telegram/client/uploads.js';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
 import { Account, Conversation, ConversationMessage } from '../models/db.js';
 import { createClient } from '../helpers/telegram.js';
@@ -121,6 +122,7 @@ export function buildMessageData(message, { myUserId, readOutboxMaxId, accountId
     // (readOutboxMaxId, from Api.Dialog) has passed its id. Incoming messages
     // are always treated as read from our perspective.
     isRead: outgoing ? Number(message.id) <= Number(readOutboxMaxId || 0) : true,
+    replyToMessageId: message.replyToMsgId != null ? Number(message.replyToMsgId) : null,
     mediaUrl: hasMedia ? mediaUrlFor(accountId, peerId, accessHash, message.id) : null,
     mimeType: hasMedia ? mediaMimeType(message, kind) : null,
     fileName: hasMedia ? mediaFileName(message) : null,
@@ -261,6 +263,7 @@ export async function getConversationMessages({ accountId, peerId }) {
       previewText: message.previewText,
       sentAt: message.sentAt ? message.sentAt.toISOString() : null,
       isRead: message.isRead,
+      replyToMessageId: message.replyToMessageId ?? null,
       mediaUrl: message.mediaUrl,
       mimeType: message.mimeType,
       fileName: message.fileName,
@@ -302,5 +305,180 @@ export async function getMessageMedia({ accountId, peerId, accessHash, messageId
       fileName: mediaFileName(message),
       accountId: String(account._id),
     };
+  });
+}
+
+// --- Manual send (dashboard composer) --------------------------------------
+
+// Kept under the server's 10mb JSON body limit: base64 inflates the payload by
+// ~33%, so 7mb of raw media is the practical ceiling.
+const MAX_UPLOAD_BYTES = Math.max(1, Number(process.env.CONVERSATION_MAX_UPLOAD_MB || 7)) * 1024 * 1024;
+
+const PHOTO_EXT = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
+// Audio files must carry a recognised extension so gramjs attaches the voice
+// attribute (utils.isAudio) — Telegram ignores the voice flag otherwise.
+const AUDIO_EXT = {
+  'audio/ogg': 'ogg',
+  'audio/opus': 'ogg',
+  'audio/webm': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/x-m4a': 'm4a',
+};
+
+function normalizeKind(kind) {
+  const value = String(kind || 'text').toLowerCase();
+  if (value === 'text' || value === 'photo' || value === 'voice') return value;
+  throw httpError('unsupported_kind', 400);
+}
+
+function decodeBase64Media(mediaBase64) {
+  const raw = String(mediaBase64 || '').trim();
+  if (!raw) throw httpError('media_required', 400);
+  const commaIndex = raw.indexOf(',');
+  const payload = raw.startsWith('data:') && commaIndex !== -1 ? raw.slice(commaIndex + 1) : raw;
+  const buffer = Buffer.from(payload, 'base64');
+  if (!buffer.length) throw httpError('media_invalid', 400);
+  if (buffer.length > MAX_UPLOAD_BYTES) throw httpError('media_too_large', 413);
+  return buffer;
+}
+
+function safeFileName(name, mimeType, fallbackExt) {
+  const base = String(name || '').replace(/[^\w.\-]+/g, '_').replace(/^_+/, '');
+  if (base && /\.[a-z0-9]+$/i.test(base)) return base;
+  const ext = (mimeType && (PHOTO_EXT[mimeType] || AUDIO_EXT[mimeType])) || fallbackExt;
+  return `${base || 'file'}.${ext}`;
+}
+
+// Persist a freshly sent message so it shows in the dashboard immediately,
+// before the next conversation sync pulls it back from Telegram.
+async function recordOutgoingMessage({ client, sent, accountId, peerId, accessHash, kind, body, replyToMessageId }) {
+  if (!sent?.id) return null;
+  const conversation = await Conversation.findOne({ accountId, peerId }).lean();
+  if (!conversation) return null;
+
+  let myUserId = null;
+  try {
+    const me = await client.getMe();
+    myUserId = me?.id != null ? String(me.id) : null;
+  } catch {
+    /* ignore */
+  }
+
+  const built = buildMessageData(sent, { myUserId, readOutboxMaxId: 0, accountId, peerId, accessHash });
+  if (!built) return null;
+
+  const doc = {
+    ...built,
+    conversationId: conversation._id,
+    kind,
+    text: kind === 'text' ? body || null : null,
+    caption: kind === 'text' ? null : body || built.caption || null,
+    isRead: false,
+    replyToMessageId: replyToMessageId != null ? Number(replyToMessageId) : null,
+  };
+
+  await ConversationMessage.updateOne(
+    { conversationId: conversation._id, telegramMessageId: doc.telegramMessageId },
+    { $set: doc },
+    { upsert: true }
+  );
+
+  await Conversation.updateOne(
+    { _id: conversation._id },
+    {
+      $set: {
+        lastMessageAt: doc.sentAt || new Date(),
+        lastMessagePreview: doc.previewText,
+        lastMessageDirection: 'outgoing',
+      },
+    }
+  );
+
+  return {
+    id: `${peerId}:${doc.telegramMessageId}`,
+    telegramMessageId: doc.telegramMessageId,
+    direction: 'outgoing',
+    kind: doc.kind,
+    text: doc.text,
+    caption: doc.caption,
+    previewText: doc.previewText,
+    sentAt: doc.sentAt ? doc.sentAt.toISOString() : null,
+    isRead: false,
+    replyToMessageId: doc.replyToMessageId,
+    mediaUrl: doc.mediaUrl,
+    mimeType: doc.mimeType,
+    fileName: doc.fileName,
+  };
+}
+
+// Send a manual message as the bot account: a plain text reply, a photo with an
+// optional caption, or a recorded voice note. `replyToMessageId` quotes an
+// existing message.
+export async function sendConversationMessage({
+  accountId,
+  peerId,
+  accessHash,
+  kind: rawKind,
+  text,
+  mediaBase64,
+  mimeType,
+  fileName,
+  replyToMessageId,
+}) {
+  const kind = normalizeKind(rawKind);
+  const body = String(text || '').trim();
+  if (kind === 'text' && !body) throw httpError('text_required', 400);
+
+  const replyTo = replyToMessageId != null && replyToMessageId !== '' ? Number(replyToMessageId) : undefined;
+
+  return withClient(accountId, async (client) => {
+    const peer = buildInputPeer(peerId, accessHash);
+
+    let sent;
+    if (kind === 'text') {
+      sent = await client.sendMessage(peer, { message: body, replyTo });
+    } else {
+      const buffer = decodeBase64Media(mediaBase64);
+      const name = safeFileName(fileName, mimeType, kind === 'photo' ? 'jpg' : 'ogg');
+      const file = new CustomFile(name, buffer.length, '', buffer);
+      const uploaded = await client.uploadFile({ file });
+
+      if (kind === 'photo') {
+        sent = await client.sendFile(peer, {
+          file: uploaded,
+          caption: body || '',
+          replyTo,
+          supportsStreaming: true,
+        });
+      } else {
+        try {
+          sent = await client.sendFile(peer, { file: uploaded, voiceNote: true, replyTo });
+        } catch {
+          // Some browser recordings are not in a container Telegram accepts as a
+          // voice note — fall back to sending the audio as a regular file.
+          sent = await client.sendFile(peer, { file: uploaded, replyTo });
+        }
+      }
+    }
+
+    const message = await recordOutgoingMessage({
+      client,
+      sent,
+      accountId,
+      peerId,
+      accessHash,
+      kind,
+      body,
+      replyToMessageId,
+    }).catch(() => null);
+
+    return { ok: true, message };
   });
 }

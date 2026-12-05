@@ -29,6 +29,7 @@ import {
   getConversationMessages,
   getMessageMedia,
   getAccountAvatar,
+  sendConversationMessage,
 } from '../services/conversationService.js';
 import { runConversationSync } from '../workers/conversationSyncWorker.js';
 import {
@@ -533,6 +534,27 @@ router.get('/conversations/account-avatar', asyncRoute(async (req, res) => {
   res.setHeader('Content-Type', avatar.mimeType || 'image/jpeg');
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.send(avatar.buffer);
+}));
+
+// Send a manual message (text / photo / voice note) from the conversation panel.
+router.post('/conversations/send', asyncRoute(async (req, res) => {
+  const accountId = String(req.body?.accountId || '').trim();
+  const peerId = String(req.body?.peerId || '').trim();
+  if (!accountId || !peerId) return res.status(400).json({ error: 'account_and_peer_required' });
+
+  const result = await sendConversationMessage({
+    accountId,
+    peerId,
+    accessHash: req.body?.accessHash ? String(req.body.accessHash) : null,
+    kind: req.body?.kind || 'text',
+    text: req.body?.text,
+    mediaBase64: req.body?.mediaBase64,
+    mimeType: req.body?.mimeType || null,
+    fileName: req.body?.fileName || null,
+    replyToMessageId: req.body?.replyToMessageId ?? null,
+  });
+
+  res.json(result);
 }));
 
 // Manually trigger a conversation sync (useful right after adding leads/accounts).
