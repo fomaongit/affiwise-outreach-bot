@@ -202,9 +202,9 @@ function AccountSelect({ accounts, value, onChange, disabled }) {
   );
 }
 
-export default function ConversationsPage() {
+export default function ConversationsPage({ target = null }) {
   const [accounts, setAccounts] = useState(null);
-  const [accountId, setAccountId] = useState('');
+  const [accountId, setAccountId] = useState(target?.accountId || '');
   const [accountsError, setAccountsError] = useState(null);
 
   const [conversations, setConversations] = useState([]);
@@ -229,6 +229,7 @@ export default function ConversationsPage() {
   const [composerError, setComposerError] = useState(null);
   const [replyTarget, setReplyTarget] = useState(null);
   const [pendingImage, setPendingImage] = useState(null);
+  const [pendingVoice, setPendingVoice] = useState(null);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
 
@@ -237,7 +238,19 @@ export default function ConversationsPage() {
   const recorderRef = useRef(null);
   const recordChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
+  const recordSecondsRef = useRef(0);
   const recordCancelledRef = useRef(false);
+
+  // Deep-link target handed over from the Replies tab; opened once the
+  // conversation list for that account has loaded.
+  const pendingTargetRef = useRef(
+    target?.accountId && target?.peerId ? { accountId: target.accountId, peerId: target.peerId } : null
+  );
+
+  // Distinguish an account switch (reset the view) from a background refresh
+  // after sending (keep the open conversation).
+  const didInitRef = useRef(false);
+  const prevAccountIdRef = useRef(accountId);
 
   // Load the list of bot accounts that have at least one conversation.
   useEffect(() => {
@@ -258,21 +271,45 @@ export default function ConversationsPage() {
   }, []);
 
   // Load conversations whenever the selected account changes (or on refresh).
+  // A plain refresh (reloadKey) keeps the open conversation; only an account
+  // switch resets the view back to the list.
   useEffect(() => {
     if (!accountId) {
       setConversations([]);
       return undefined;
     }
+    const accountChanged = !didInitRef.current || prevAccountIdRef.current !== accountId;
+    prevAccountIdRef.current = accountId;
+    didInitRef.current = true;
+
     let cancelled = false;
-    setConvLoading(true);
     setConvError(null);
-    setSelected(null);
-    setMessages([]);
-    setPane('list');
-    setSearch('');
+    if (accountChanged) {
+      setConvLoading(true);
+      setSelected(null);
+      setMessages([]);
+      setPane('list');
+      setSearch('');
+    }
 
     api.get(`/conversations/list?accountId=${encodeURIComponent(accountId)}`, { force: true })
-      .then((data) => { if (!cancelled) setConversations(data?.conversations || []); })
+      .then((data) => {
+        if (cancelled) return;
+        const list = data?.conversations || [];
+        setConversations(list);
+
+        // Open the conversation we were deep-linked to, if it's in this list.
+        const pending = pendingTargetRef.current;
+        if (pending && pending.accountId === accountId) {
+          const match = list.find((conversation) => conversation.id === pending.peerId);
+          if (match) {
+            setSelected(match);
+            setPane('chat');
+            setSearch('');
+          }
+          pendingTargetRef.current = null;
+        }
+      })
       .catch((error) => {
         if (cancelled) return;
         setConversations([]);
@@ -339,6 +376,7 @@ export default function ConversationsPage() {
     setComposerText('');
     setReplyTarget(null);
     setPendingImage(null);
+    setPendingVoice(null);
     setComposerError(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   }
@@ -443,11 +481,13 @@ export default function ConversationsPage() {
         if (!blob.size) return;
         try {
           const dataUrl = await readFileAsDataUrl(blob);
-          await submitMessage({
-            kind: 'voice',
-            mediaBase64: stripDataUrlPrefix(dataUrl),
+          // Don't send straight away — let the user play it back first.
+          setPendingVoice({
+            dataUrl,
+            base64: stripDataUrlPrefix(dataUrl),
             mimeType: type,
             fileName: type.includes('ogg') ? 'voice.ogg' : 'voice.webm',
+            duration: recordSecondsRef.current,
           });
         } catch (error) {
           setComposerError(error.message);
@@ -458,16 +498,31 @@ export default function ConversationsPage() {
       recorder.start();
       setRecording(true);
       setRecordSeconds(0);
-      recordTimerRef.current = setInterval(() => setRecordSeconds((value) => value + 1), 1000);
+      recordSecondsRef.current = 0;
+      recordTimerRef.current = setInterval(() => {
+        recordSecondsRef.current += 1;
+        setRecordSeconds(recordSecondsRef.current);
+      }, 1000);
     } catch {
       setComposerError('Microphone access was denied.');
     }
   }
 
-  function stopRecording(shouldSend = true) {
-    recordCancelledRef.current = !shouldSend;
+  // Finish the current take: keep it for preview, or drop it when cancelled.
+  function stopRecording(shouldKeep = true) {
+    recordCancelledRef.current = !shouldKeep;
     const recorder = recorderRef.current;
     if (recorder && recorder.state !== 'inactive') recorder.stop();
+  }
+
+  function sendVoice() {
+    if (!pendingVoice) return;
+    submitMessage({
+      kind: 'voice',
+      mediaBase64: pendingVoice.base64,
+      mimeType: pendingVoice.mimeType,
+      fileName: pendingVoice.fileName,
+    });
   }
 
   // Stop any in-flight recording when leaving the page.
@@ -743,13 +798,24 @@ export default function ConversationsPage() {
                 </div>
               )}
 
-              {recording ? (
+              {pendingVoice ? (
+                <div className="conv-recording conv-voice-preview">
+                  <audio className="conv-voice-audio" controls src={pendingVoice.dataUrl} />
+                  <span className="conv-recording-time">{formatDuration(pendingVoice.duration)}</span>
+                  <button type="button" className="btn small" onClick={() => setPendingVoice(null)} disabled={sending}>
+                    Discard
+                  </button>
+                  <button type="button" className="btn small primary" onClick={sendVoice} disabled={sending}>
+                    {sending ? 'Sending…' : 'Send'}
+                  </button>
+                </div>
+              ) : recording ? (
                 <div className="conv-recording">
                   <span className="conv-recording-dot" aria-hidden="true" />
                   <span className="conv-recording-time">{formatDuration(recordSeconds)}</span>
                   <span className="conv-recording-hint">Recording voice note…</span>
                   <button type="button" className="btn small" onClick={() => stopRecording(false)}>Cancel</button>
-                  <button type="button" className="btn small primary" onClick={() => stopRecording(true)}>Send</button>
+                  <button type="button" className="btn small primary" onClick={() => stopRecording(true)}>Stop</button>
                 </div>
               ) : (
                 <div className="conv-composer-row">

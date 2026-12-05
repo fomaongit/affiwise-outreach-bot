@@ -26,6 +26,7 @@ import { importLeadRows } from '../services/leadImportService.js';
 import {
   listConversationAccounts,
   listAccountConversations,
+  listLeadReplies,
   getConversationMessages,
   getMessageMedia,
   getAccountAvatar,
@@ -498,6 +499,11 @@ router.get('/conversations/list', asyncRoute(async (req, res) => {
   const accountId = String(req.query.accountId || '').trim();
   if (!accountId) return res.status(400).json({ error: 'account_id_required' });
   res.json(await listAccountConversations(accountId));
+}));
+
+// Chats whose latest message is a reply from the lead (across all accounts).
+router.get('/conversations/replies', asyncRoute(async (req, res) => {
+  res.json(await listLeadReplies({ limit: req.query.limit }));
 }));
 
 router.get('/conversations/messages', asyncRoute(async (req, res) => {

@@ -3,6 +3,7 @@ import HomePage from './pages/HomePage.jsx';
 import PurchasePage from './pages/PurchasePage.jsx';
 import AccountsPage from './pages/AccountsPage.jsx';
 import ConversationsPage from './pages/ConversationsPage.jsx';
+import RepliesPage from './pages/RepliesPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import LeadsPage from './pages/LeadsPage.jsx';
 import AdvancePage from './pages/AdvancePage.jsx';
@@ -26,6 +27,11 @@ const ICONS = {
   conversations: (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+    </svg>
+  ),
+  replies: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
     </svg>
   ),
   accounts: (
@@ -58,6 +64,7 @@ const ICONS = {
 
 const TABS = [
   { key: 'home', label: 'Dashboard', icon: ICONS.home },
+  { key: 'replies', label: 'Replies', icon: ICONS.replies },
   { key: 'conversations', label: 'Conversations', icon: ICONS.conversations },
   { key: 'leads', label: 'Leads', icon: ICONS.leads },
   { key: 'accounts', label: 'Accounts', icon: ICONS.accounts },
@@ -89,6 +96,7 @@ function getInitialTheme() {
 export default function App() {
   const [tab, setTab] = useState('home');
   const [theme, setTheme] = useState(getInitialTheme);
+  const [conversationTarget, setConversationTarget] = useState(null);
   const contentRef = useRef(null);
 
   useEffect(() => {
@@ -111,7 +119,14 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    setConversationTarget(null);
     setTab(key);
+  }
+
+  // Deep-link from the Replies tab straight into a specific conversation.
+  function openConversation(target) {
+    setConversationTarget(target);
+    setTab('conversations');
   }
 
   return (
@@ -157,7 +172,8 @@ export default function App() {
 
         <main className="content" ref={contentRef}>
           {tab === 'home' && <HomePage />}
-          {tab === 'conversations' && <ConversationsPage />}
+          {tab === 'replies' && <RepliesPage onOpenConversation={openConversation} />}
+          {tab === 'conversations' && <ConversationsPage target={conversationTarget} />}
           {tab === 'leads' && <LeadsPage />}
           {tab === 'accounts' && <AccountsPage />}
           {tab === 'advanced' && <AdvancePage />}

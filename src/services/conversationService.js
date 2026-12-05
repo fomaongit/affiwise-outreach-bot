@@ -205,6 +205,50 @@ export async function listConversationAccounts() {
   };
 }
 
+// Conversations (across every bot account) whose most recent message came from
+// the lead — i.e. a reply waiting on us. Newest first.
+export async function listLeadReplies({ limit = 200 } = {}) {
+  const capped = Math.max(1, Math.min(500, Number(limit) || 200));
+  const conversations = await Conversation.find({
+    leadId: { $ne: null },
+    isSpambot: false,
+    lastMessageDirection: 'incoming',
+  })
+    .sort({ lastMessageAt: -1 })
+    .limit(capped)
+    .lean();
+
+  if (!conversations.length) return { replies: [] };
+
+  const accountIds = [...new Set(conversations.map((conversation) => String(conversation.accountId)))];
+  const accounts = await Account.find(
+    { _id: { $in: accountIds } },
+    { number: 1, username: 1, country: 1, status: 1 }
+  ).lean();
+  const accountMap = new Map(accounts.map((account) => [String(account._id), account]));
+
+  return {
+    replies: conversations
+      .filter((conversation) => accountMap.has(String(conversation.accountId)))
+      .map((conversation) => {
+        const account = accountMap.get(String(conversation.accountId));
+        return {
+          accountId: String(conversation.accountId),
+          accountLabel: formatAccountLabel(account),
+          accountNumber: account.number || null,
+          accountUsername: account.username || null,
+          peerId: conversation.peerId,
+          accessHash: conversation.accessHash,
+          fullName: conversation.fullName,
+          username: conversation.username,
+          lastMessagePreview: conversation.lastMessagePreview,
+          lastMessageAt: conversation.lastMessageAt ? conversation.lastMessageAt.toISOString() : null,
+          unreadCount: conversation.unreadCount || 0,
+        };
+      }),
+  };
+}
+
 // Stored conversations for an account (leads + SpamBot), newest first.
 export async function listAccountConversations(accountId) {
   const conversations = await Conversation.find({ accountId: String(accountId) })
