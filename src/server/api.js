@@ -19,7 +19,7 @@ import {
   deleteAccounts,
   getOrders,
 } from '../services/accountService.js';
-import { proxyPoolSummary, invalidateProxyPool, addProxies, removeProxy, listProxies, seedFromFile } from '../services/proxyService.js';
+import { proxyPoolSummary, invalidateProxyPool, addProxies, removeProxy, listProxies, seedFromFile, reassignUnboundAccounts } from '../services/proxyService.js';
 import { getVariantRequiredFields, normalizeVariant } from '../services/outreachTemplates.js';
 import { extractTelegramUsername, parseLeadCsv } from '../services/leadImport.js';
 import { importLeadRows } from '../services/leadImportService.js';
@@ -28,6 +28,7 @@ import {
   listAccountConversations,
   getConversationMessages,
   getMessageMedia,
+  getAccountAvatar,
 } from '../services/conversationService.js';
 import { runConversationSync } from '../workers/conversationSyncWorker.js';
 import {
@@ -306,7 +307,9 @@ router.post('/proxies/seed', asyncRoute(async (req, res) => {
 
 router.post('/proxies/reload', asyncRoute(async (req, res) => {
   invalidateProxyPool();
-  res.json(await proxyPoolSummary());
+  const reassigned = await reassignUnboundAccounts().catch(() => 0);
+  const summary = await proxyPoolSummary();
+  res.json({ ...summary, reassigned });
 }));
 
 router.get('/settings', asyncRoute(async (req, res) => {
@@ -518,6 +521,18 @@ router.get('/conversations/media', asyncRoute(async (req, res) => {
   res.setHeader('Cache-Control', 'private, max-age=86400');
   res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(media.fileName || 'media')}"`);
   res.send(media.buffer);
+}));
+
+router.get('/conversations/account-avatar', asyncRoute(async (req, res) => {
+  const accountId = String(req.query.accountId || '').trim();
+  if (!accountId) return res.status(400).json({ error: 'account_id_required' });
+
+  const avatar = await getAccountAvatar(accountId);
+  if (!avatar?.buffer) return res.status(404).json({ error: 'avatar_not_found' });
+
+  res.setHeader('Content-Type', avatar.mimeType || 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.send(avatar.buffer);
 }));
 
 // Manually trigger a conversation sync (useful right after adding leads/accounts).

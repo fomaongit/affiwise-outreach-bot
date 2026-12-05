@@ -1538,7 +1538,26 @@ tbody tr:hover { background: var(--surface-2); }
   outline: none;
 }
 .conv-account-caret { color: var(--muted); font-size: 12px; }
-.conv-account-label { display: inline-flex; align-items: baseline; min-width: 0; }
+.conv-account-label { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.conv-account-avatar-wrap {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.conv-account-avatar {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
 .conv-account-phone {
   color: var(--t-cyan);
   font-weight: 700;

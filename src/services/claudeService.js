@@ -74,12 +74,12 @@ export async function classifyReply(replyText) {
   const text = String(replyText || '').trim();
   if (!text) return { verdict: null, reason: 'empty' };
 
-  const system = `You are a sales-ops classifier for a B2B outreach campaign.
+  const system = `You are a sales-ops classifier for a B2B outreach campaign. The offer is an affiliate partnership (earning revenue by promoting our financial offers to their audience).
 Classify the prospect's reply into exactly one label:
-- STOP: they decline, say no, ask to stop / unsubscribe / be removed from contact, or are hostile.
-- POSITIVE: they show interest — asking about the offer, pricing, details, a call, saying yes, or engaging constructively.
-- NEUTRAL: anything else (ambiguous, a greeting with no intent, an auto-reply, or off-topic).
-Judge intent from meaning, never from keywords alone. Respond with exactly one word: STOP, POSITIVE, or NEUTRAL.`;
+- STOP: they are NOT interested in this affiliate offer. This includes: saying no, declining, asking to stop / unsubscribe / be removed, being hostile, saying they are "not interested", "we don't work that way", "we already have something similar", OR stating they are only interested in something ELSE (e.g. they only sell advertising space, they only do paid ads, they only want CPM/CPC deals, not affiliate/revenue-share). A reply that redirects to a different kind of cooperation is a decline of THIS offer.
+- POSITIVE: they show genuine interest in the affiliate offer specifically — asking about the offer, pricing, details, a call, saying yes, asking how it works, or engaging constructively about the partnership. Interest in unrelated things (ads, paid posts) does NOT count as positive.
+- NEUTRAL: anything else that is neither a clear decline nor a clear expression of interest in the affiliate offer (ambiguous, a greeting with no intent, an auto-reply, or off-topic).
+Judge intent from meaning, never from keywords alone. When in doubt between STOP and NEUTRAL, prefer STOP for anything that is not clearly interested. Respond with exactly one word: STOP, POSITIVE, or NEUTRAL.`;
 
   const result = await callClaude(system, `Reply: """${text}"""`, { maxTokens: 16 });
   const word = String(result || '').trim().toUpperCase();

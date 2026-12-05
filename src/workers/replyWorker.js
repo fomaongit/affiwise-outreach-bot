@@ -25,7 +25,8 @@ import {
 //
 // Classification is AI-only (Claude): positive / neutral / stop — never regex.
 //   stop            -> send thank-you, mark do_not_contact
-//   positive/neutral-> send handover (message 2); positive also flags positiveReply
+//   positive        -> send handover (message 2); flags positiveReply
+//   neutral         -> ambiguous/off-topic, no handover, keep as "replied"
 //   null (AI down)  -> keep as "replied", take no action (safe default)
 // ---------------------------------------------------------------------------
 
@@ -155,7 +156,12 @@ async function handleReply({ client, account, lead, message, myUserId, chatPeer 
     return 'stop';
   }
 
+  // Both positive and neutral receive the handover. Only genuine positive
+  // interest is flagged in KPIs (positiveReply: true). Neutral replies
+  // (auto-responders, bots, ambiguous/off-topic) still get the handover but
+  // are NOT counted as a "yes".
   if (verdict === 'positive' || verdict === 'neutral') {
+    const isPositive = verdict === 'positive';
     const latestAccount = await Account.findById(account._id, { outreachOnHold: 1 }).lean();
     if (latestAccount?.outreachOnHold) {
       await Lead.updateOne(
@@ -164,7 +170,7 @@ async function handleReply({ client, account, lead, message, myUserId, chatPeer 
           $set: {
             status: 'replied',
             replyClass: verdict,
-            positiveReply: verdict === 'positive',
+            positiveReply: isPositive,
             handoverPending: true,
           },
         }
@@ -184,7 +190,7 @@ async function handleReply({ client, account, lead, message, myUserId, chatPeer 
             sequenceStep: 2,
             handoverPending: false,
             replyClass: verdict,
-            positiveReply: verdict === 'positive',
+            positiveReply: isPositive,
           },
         }
       );

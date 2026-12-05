@@ -5,6 +5,7 @@ import { Account } from '../models/db.js';
 import { createClient, sendCodeWithRetry } from '../helpers/telegram.js';
 import { pickProxyForNewAccount, reassignUnboundAccounts } from '../services/proxyService.js';
 import { configureAccountProfile } from '../services/profileSetup.js';
+import { countryCodeFromPhoneNumber } from '../services/phoneCountry.js';
 
 const userSessions = new Map();
 const authClients = new Map();
@@ -284,9 +285,10 @@ async function saveNewAccount(ctx, phoneNumber, client, password, respond = (tex
     return respond('This account is already logged in.', backHomeKeyboard());
   }
 
-  // Manual login: phone country isn't trivially derivable here, so pick any free proxy.
-  // Auto-buy (buyEngine) passes the purchased country for country-matched assignment.
-  const { proxy } = await pickProxyForNewAccount();
+  // Manual login: derive the country from the phone number so the account
+  // gets a country-matched proxy when available.
+  const phoneCountry = countryCodeFromPhoneNumber(phoneNumber);
+  const { proxy } = await pickProxyForNewAccount({ preferredCountry: phoneCountry });
   const proxyData = proxy
     ? { bound: true, proxyKey: proxy.key, host: proxy.host, port: proxy.port, username: proxy.username, password: proxy.password, country: proxy.country, boundAt: new Date() }
     : undefined;
@@ -298,7 +300,7 @@ async function saveNewAccount(ctx, phoneNumber, client, password, respond = (tex
     session: sessionString,
     password: password || 'skip',
     source: 'manual',
-    country: proxy?.country || null,
+    country: phoneCountry || proxy?.country || null,
     status: 'active',
     health: { status: 'unchecked', locked: false },
     ...(proxyData ? { proxy: proxyData } : {}),

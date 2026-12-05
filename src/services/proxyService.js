@@ -293,27 +293,69 @@ async function usageByProxyKey() {
   }, {});
 }
 
+// Pick the best free proxy for an account, balancing country affinity with
+// even load distribution.
+//
+// Priority:
+//   1. Least-loaded proxy whose country matches the account's country.
+//   2. If that proxy would be pushed to capacity and an other-country proxy
+//      has strictly more headroom, spill over to the other-country proxy.
+//   3. Otherwise (no better alternative) fill the same-country proxy.
+//   4. If no same-country free proxy exists, use the globally least-loaded
+//      free proxy.
+//
+// `loadByKey` maps proxy key -> number of accounts currently bound to it.
+function selectProxy(proxies, loadByKey, perProxy, preferredCountry) {
+  const free = proxies.filter((p) => (loadByKey[p.key] || 0) < perProxy);
+  if (!free.length) return { proxy: null, reason: 'pool_exhausted' };
+
+  const byLoad = (a, b) => (loadByKey[a.key] || 0) - (loadByKey[b.key] || 0);
+  const country = preferredCountry ? String(preferredCountry).toUpperCase() : null;
+
+  if (country) {
+    const sameCountry = free.filter((p) => p.country === country).sort(byLoad);
+    if (sameCountry.length) {
+      const leastSame = sameCountry[0];
+      const sameLoad = loadByKey[leastSame.key] || 0;
+      // Country priority: keep using same-country proxies as long as the
+      // chosen one isn't about to hit its capacity ceiling.
+      if (sameLoad + 1 < perProxy) {
+        return { proxy: leastSame, reason: null };
+      }
+      // The least-loaded same-country proxy would become full. If an
+      // other-country proxy has strictly more headroom, spill the account
+      // over there instead of saturating same-country slots.
+      const otherCountry = free.filter((p) => p.country !== country).sort(byLoad);
+      if (otherCountry.length) {
+        const otherLoad = loadByKey[otherCountry[0].key] || 0;
+        if (otherLoad < sameLoad) {
+          return { proxy: otherCountry[0], reason: 'country_spillover' };
+        }
+      }
+      // No better alternative — fill the same-country proxy (last resort).
+      return { proxy: leastSame, reason: null };
+    }
+  }
+
+  // No country preference or no matching-country proxies: pick the globally
+  // least-loaded free proxy so the pool stays evenly utilised.
+  const sorted = [...free].sort(byLoad);
+  return { proxy: sorted[0], reason: country ? 'no_matching_country' : null };
+}
+
 export async function pickProxyForNewAccount({ preferredCountry = null } = {}) {
   const pool = await loadProxyPool();
   if (!pool.proxies.length) return { proxy: null, reason: pool.error || 'no_proxies' };
   const usage = await usageByProxyKey();
   const perProxy = config.proxySeller.accountsPerProxy;
-  const freeProxies = pool.proxies.filter((proxy) => (usage[proxy.key] || 0) < perProxy);
-  if (!freeProxies.length) return { proxy: null, reason: 'pool_exhausted' };
-
-  const country = preferredCountry ? String(preferredCountry).toUpperCase() : null;
-  if (country) {
-    const matching = freeProxies.filter((proxy) => proxy.country === country);
-    if (matching.length) return { proxy: matching[0], reason: null };
-  }
-  return { proxy: freeProxies[0], reason: country ? 'no_matching_country' : null };
+  return selectProxy(pool.proxies, usage, perProxy, preferredCountry);
 }
 
 export async function bindProxyToAccount(account) {
   if (!account) return { bound: false, reason: 'no_account' };
   if (account.proxy?.bound) return { bound: true, reason: 'already_bound', proxy: account.proxy };
 
-  const { proxy, reason } = await pickProxyForNewAccount();
+  const { proxy, reason } = await pickProxyForNewAccount({ preferredCountry: account.country });
   if (!proxy) return { bound: false, reason };
 
   await Account.updateOne(
@@ -368,7 +410,6 @@ async function reassignUnboundAccountsNow() {
       { 'proxy.proxyKey': null },
     ],
   }).sort({ createdAt: 1 }).lean();
-  if (!pending.length) return 0;
 
   const perProxy = config.proxySeller.accountsPerProxy;
 
@@ -377,22 +418,29 @@ async function reassignUnboundAccountsNow() {
     { $match: { 'proxy.bound': true, 'proxy.proxyKey': { $ne: null }, status: { $ne: 'paused' } } },
     { $group: { _id: '$proxy.proxyKey', count: { $sum: 1 } } },
   ]);
-  const usage = rows.reduce((acc, row) => { acc[row._id] = row.count; return acc; }, {});
-  const capacity = new Map(pool.proxies.map((p) => [p.key, Math.max(0, perProxy - (usage[p.key] || 0))]));
+  // loadByKey tracks accounts already bound plus the ones we assign in this pass.
+  const loadByKey = rows.reduce((acc, row) => { acc[row._id] = row.count; return acc; }, {});
 
-  // Fisher-Yates shuffle so pending accounts are spread in a random order.
-  const order = [...pending];
-  for (let i = order.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
-  }
+  // Process accounts with a known country first so they get country-matched
+  // proxies while capacity is still available. Shuffle within each group so the
+  // spread isn't dominated by insertion order.
+  const shuffle = (arr) => {
+    for (let i = arr.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  };
+  const withCountry = shuffle(pending.filter((a) => a.country));
+  const withoutCountry = shuffle(pending.filter((a) => !a.country));
+  const order = [...withCountry, ...withoutCountry];
 
   let reassigned = 0;
   for (const account of order) {
-    const available = pool.proxies.filter((p) => (capacity.get(p.key) || 0) > 0);
-    if (!available.length) break;
-    const proxy = available[Math.floor(Math.random() * available.length)];
-    capacity.set(proxy.key, capacity.get(proxy.key) - 1);
+    const { proxy } = selectProxy(pool.proxies, loadByKey, perProxy, account.country);
+    if (!proxy) break;
+
+    loadByKey[proxy.key] = (loadByKey[proxy.key] || 0) + 1;
     const set = {
       proxy: {
         bound: true,
@@ -420,7 +468,72 @@ async function reassignUnboundAccountsNow() {
       { $set: set }
     );
     if (result.modifiedCount) reassigned += 1;
-    else capacity.set(proxy.key, capacity.get(proxy.key) + 1);
+    else loadByKey[proxy.key] -= 1;
+  }
+
+  // Second pass: rebalance already-bound accounts so the pool is evenly
+  // distributed instead of some proxies sitting at 7/7 while others are 0/7.
+  // Sources are proxies noticeably above the average load; destinations are
+  // proxies at or below the average. Same-country destinations are preferred
+  // as a tiebreaker, but we spill over to other-country proxies when needed.
+  const usageAfter = await usageByProxyKey();
+  const load = { ...usageAfter };
+  const loads = pool.proxies.map((p) => load[p.key] || 0);
+  const avg = loads.length ? loads.reduce((a, b) => a + b, 0) / loads.length : 0;
+  const overThreshold = Math.ceil(avg) + 1;
+  const underThreshold = Math.floor(avg);
+
+  if (overThreshold > underThreshold) {
+    const saturatedKeys = new Set(
+      pool.proxies.filter((p) => (load[p.key] || 0) >= overThreshold).map((p) => p.key)
+    );
+
+    for (const satKey of saturatedKeys) {
+      const satAccounts = await Account.find({
+        'proxy.proxyKey': satKey,
+        status: { $nin: ['banned', 'paused'] },
+        'health.restrictionType': { $ne: 'permanent' },
+      }).lean();
+      if (!satAccounts.length) continue;
+
+      for (const account of satAccounts) {
+        // Stop once this source is no longer overloaded.
+        if ((load[satKey] || 0) < overThreshold) break;
+
+        // Destinations: proxies at or below average with at least 1 free slot,
+        // sorted by most free slots first, same-country as tiebreaker.
+        const destCandidates = pool.proxies
+          .filter((p) => p.key !== satKey && (load[p.key] || 0) <= underThreshold && (load[p.key] || 0) < perProxy)
+          .sort((a, b) => {
+            const aFree = perProxy - (load[a.key] || 0);
+            const bFree = perProxy - (load[b.key] || 0);
+            if (aFree !== bFree) return bFree - aFree;
+            const aSame = a.country === account.country ? 0 : 1;
+            const bSame = b.country === account.country ? 0 : 1;
+            return aSame - bSame;
+          });
+        if (!destCandidates.length) break;
+        const dest = destCandidates[0];
+
+        await Account.updateOne(
+          { _id: account._id, 'proxy.proxyKey': satKey },
+          {
+            $set: {
+              'proxy.proxyKey': dest.key,
+              'proxy.host': dest.host,
+              'proxy.port': dest.port,
+              'proxy.username': dest.username,
+              'proxy.password': dest.password,
+              'proxy.country': dest.country,
+              'proxy.boundAt': new Date(),
+            },
+          }
+        ).catch(() => {});
+        load[satKey] = (load[satKey] || 0) - 1;
+        load[dest.key] = (load[dest.key] || 0) + 1;
+        reassigned += 1;
+      }
+    }
   }
 
   invalidateProxyPool();
@@ -484,7 +597,9 @@ export async function removeProxy(key) {
   );
 
   invalidateProxyPool();
-  return { removed: true, pausedAccounts: result.modifiedCount || 0 };
+  // Re-home the paused accounts onto other proxies right away.
+  const reassigned = result.modifiedCount ? await reassignUnboundAccounts() : 0;
+  return { removed: true, pausedAccounts: result.modifiedCount || 0, reassigned };
 }
 
 export async function listProxies() {

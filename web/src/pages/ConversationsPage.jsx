@@ -59,12 +59,23 @@ function compactPhone(value) {
   return `+${digits.replace(/^00/, '')}`;
 }
 
-function AccountLabel({ account, placeholder = 'Select an account' }) {
+function AccountLabel({ account, placeholder = 'Select an account', avatarUrl }) {
   if (!account) return <span className="conv-account-placeholder">{placeholder}</span>;
   const phone = compactPhone(account.number);
   const username = account.username ? `@${account.username}` : '';
   return (
     <span className="conv-account-label">
+      {avatarUrl && (
+        <span className="conv-account-avatar-wrap">
+          <img
+            className="conv-account-avatar"
+            src={avatarUrl}
+            alt=""
+            loading="lazy"
+            onError={(event) => { event.currentTarget.style.display = 'none'; }}
+          />
+        </span>
+      )}
       {phone && <span className="conv-account-phone">{phone}</span>}
       {phone && username && <span className="conv-account-gap"> </span>}
       {username && <span className="conv-account-user">{username}</span>}
@@ -73,10 +84,16 @@ function AccountLabel({ account, placeholder = 'Select an account' }) {
   );
 }
 
+function avatarUrlFor(accountId) {
+  if (!accountId) return null;
+  return resolveApiUrl(`/conversations/account-avatar?accountId=${encodeURIComponent(accountId)}`);
+}
+
 function AccountSelect({ accounts, value, onChange, disabled }) {
   const wrapRef = useRef(null);
   const [open, setOpen] = useState(false);
   const selected = accounts.find((account) => account.id === value) || null;
+  const selectedAvatar = selected ? avatarUrlFor(selected.id) : null;
 
   useEffect(() => {
     function onDocClick(event) {
@@ -98,6 +115,7 @@ function AccountSelect({ accounts, value, onChange, disabled }) {
       >
         <AccountLabel
           account={selected}
+          avatarUrl={selectedAvatar}
           placeholder={accounts.length ? 'Select an account' : 'No accounts with conversations'}
         />
         <span className="conv-account-caret" aria-hidden="true">▾</span>
@@ -116,7 +134,7 @@ function AccountSelect({ accounts, value, onChange, disabled }) {
                   setOpen(false);
                 }}
               >
-                <AccountLabel account={account} />
+                <AccountLabel account={account} avatarUrl={avatarUrlFor(account.id)} />
               </button>
             </li>
           ))}

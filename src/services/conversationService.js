@@ -271,6 +271,20 @@ export async function getConversationMessages({ accountId, peerId }) {
 
 // --- Live media (on demand, only when an attachment is viewed) -------------
 
+// The bot account's current profile photo, streamed live from Telegram so the
+// dashboard always reflects the real avatar.
+export async function getAccountAvatar(accountId) {
+  return withClient(accountId, async (client) => {
+    try {
+      const buffer = await client.downloadProfilePhoto('me');
+      if (!buffer || typeof buffer === 'string') return null;
+      return { buffer, mimeType: 'image/jpeg' };
+    } catch {
+      return null;
+    }
+  });
+}
+
 export async function getMessageMedia({ accountId, peerId, accessHash, messageId }) {
   return withClient(accountId, async (client, account) => {
     const peer = buildInputPeer(peerId, accessHash);
