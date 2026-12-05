@@ -96,6 +96,41 @@ function MicIcon() {
   );
 }
 
+function SendIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 12l15-7-7 15-2.2-5.3L4.5 12z" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5 12.5l4.2 4.2L19 7" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 7h16" />
+      <path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7" />
+      <path d="M6.5 7l.8 11.2A1.6 1.6 0 0 0 8.9 19.7h6.2a1.6 1.6 0 0 0 1.6-1.5L17.5 7" />
+      <path d="M10 11v5M14 11v5" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}
+
 function messagePreview(message) {
   if (!message) return '';
   if (message.text) return message.text;
@@ -872,7 +907,7 @@ export default function ConversationsPage({ target = null }) {
                     onClick={() => setReplyTarget(null)}
                     aria-label="Cancel reply"
                   >
-                    ✕
+                    <CloseIcon />
                   </button>
                 </div>
               )}
@@ -886,7 +921,7 @@ export default function ConversationsPage({ target = null }) {
                     onClick={clearPendingImage}
                     aria-label="Remove attachment"
                   >
-                    ✕
+                    <CloseIcon />
                   </button>
                 </div>
               )}
@@ -895,11 +930,25 @@ export default function ConversationsPage({ target = null }) {
                 <div className="conv-recording conv-voice-preview">
                   <audio className="conv-voice-audio" controls src={pendingVoice.dataUrl} />
                   <span className="conv-recording-time">{formatDuration(pendingVoice.duration)}</span>
-                  <button type="button" className="btn small" onClick={() => setPendingVoice(null)} disabled={sending}>
-                    Discard
+                  <button
+                    type="button"
+                    className="conv-icon-btn"
+                    onClick={() => setPendingVoice(null)}
+                    disabled={sending}
+                    title="Discard"
+                    aria-label="Discard voice note"
+                  >
+                    <TrashIcon />
                   </button>
-                  <button type="button" className="btn small primary" onClick={sendVoice} disabled={sending}>
-                    {sending ? 'Sending…' : 'Send'}
+                  <button
+                    type="button"
+                    className="conv-icon-btn accent"
+                    onClick={sendVoice}
+                    disabled={sending}
+                    title="Send"
+                    aria-label="Send voice note"
+                  >
+                    <SendIcon />
                   </button>
                 </div>
               ) : recording ? (
@@ -907,8 +956,24 @@ export default function ConversationsPage({ target = null }) {
                   <span className="conv-recording-dot" aria-hidden="true" />
                   <span className="conv-recording-time">{formatDuration(recordSeconds)}</span>
                   <span className="conv-recording-hint">Recording voice note…</span>
-                  <button type="button" className="btn small" onClick={() => stopRecording(false)}>Cancel</button>
-                  <button type="button" className="btn small primary" onClick={() => stopRecording(true)}>Stop</button>
+                  <button
+                    type="button"
+                    className="conv-icon-btn"
+                    onClick={() => stopRecording(false)}
+                    title="Cancel"
+                    aria-label="Cancel recording"
+                  >
+                    <CloseIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className="conv-icon-btn accent"
+                    onClick={() => stopRecording(true)}
+                    title="Done"
+                    aria-label="Done recording"
+                  >
+                    <CheckIcon />
+                  </button>
                 </div>
               ) : (
                 <div className="conv-composer-row">
@@ -955,11 +1020,13 @@ export default function ConversationsPage({ target = null }) {
                   />
                   <button
                     type="button"
-                    className="btn primary small conv-send-btn"
+                    className="conv-icon-btn accent conv-send-btn"
                     onClick={handleSend}
                     disabled={sending || blocked || (!composerText.trim() && !pendingImage)}
+                    title="Send"
+                    aria-label="Send message"
                   >
-                    {sending ? 'Sending…' : 'Send'}
+                    <SendIcon />
                   </button>
                 </div>
               )}
@@ -976,7 +1043,7 @@ export default function ConversationsPage({ target = null }) {
             onClick={() => setExpandedImage(null)}
             aria-label="Close image"
           >
-            ✕
+            <CloseIcon />
           </button>
           <div className="conv-lightbox-dialog" onClick={(event) => event.stopPropagation()}>
             <img className="conv-lightbox-img" src={expandedImage.src} alt={expandedImage.alt} />

@@ -209,19 +209,35 @@ export async function listConversationAccounts() {
 }
 
 // Conversations (across every bot account) whose most recent message came from
-// the lead — i.e. a reply waiting on us. Newest first.
-export async function listLeadReplies({ limit = 200 } = {}) {
-  const capped = Math.max(1, Math.min(500, Number(limit) || 200));
-  const conversations = await Conversation.find({
+// the lead — i.e. a reply waiting on us. Newest first, paginated.
+export async function listLeadReplies({ page, limit } = {}) {
+  const paging = {
+    page: Math.max(1, Number(page) || 1),
+    limit: Math.min(100, Math.max(1, Number(limit) || 12)),
+  };
+
+  const query = {
     leadId: { $ne: null },
     isSpambot: false,
     lastMessageDirection: 'incoming',
-  })
-    .sort({ lastMessageAt: -1 })
-    .limit(capped)
-    .lean();
+  };
 
-  if (!conversations.length) return { replies: [] };
+  const [conversations, total] = await Promise.all([
+    Conversation.find(query)
+      .sort({ lastMessageAt: -1 })
+      .skip((paging.page - 1) * paging.limit)
+      .limit(paging.limit)
+      .lean(),
+    Conversation.countDocuments(query),
+  ]);
+
+  const meta = {
+    total,
+    ...paging,
+    pages: Math.max(1, Math.ceil(total / paging.limit)),
+  };
+
+  if (!conversations.length) return { replies: [], ...meta };
 
   const accountIds = [...new Set(conversations.map((conversation) => String(conversation.accountId)))];
   const accounts = await Account.find(
@@ -249,7 +265,24 @@ export async function listLeadReplies({ limit = 200 } = {}) {
           unreadCount: conversation.unreadCount || 0,
         };
       }),
+    ...meta,
   };
+}
+
+// Mark a conversation's latest message as outgoing the moment we answer, so
+// lead-reply views (e.g. the Replies tab) drop it without waiting for the next
+// Telegram sync.
+export async function markConversationAnswered({ accountId, leadId = null, peerId = null, preview = null, at = new Date() } = {}) {
+  if (!accountId) return false;
+  const filter = { accountId: String(accountId) };
+  if (peerId != null && String(peerId)) filter.peerId = String(peerId);
+  else if (leadId != null && String(leadId)) filter.leadId = String(leadId);
+  else return false;
+
+  const $set = { lastMessageAt: at, lastMessageDirection: 'outgoing' };
+  if (preview) $set.lastMessagePreview = preview;
+  const result = await Conversation.updateMany(filter, { $set });
+  return (result.matchedCount ?? result.n ?? 0) > 0;
 }
 
 // Stored conversations for an account (leads + SpamBot), newest first.

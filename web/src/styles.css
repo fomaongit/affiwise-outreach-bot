@@ -1743,6 +1743,8 @@ tbody tr:hover { background: var(--surface-2); }
 .conv-msg { display: flex; align-items: center; gap: 6px; }
 .conv-msg.incoming { justify-content: flex-start; }
 .conv-msg.outgoing { flex-direction: row-reverse; justify-content: flex-start; }
+/* Reply arrow sits on the right side of the lead's (incoming) message. */
+.conv-msg.incoming .conv-msg-reply { order: 2; }
 
 .conv-msg-reply {
   flex: 0 0 auto;
@@ -1871,6 +1873,12 @@ tbody tr:hover { background: var(--surface-2); }
 .conv-icon-btn svg { width: 18px; height: 18px; }
 .conv-icon-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 .conv-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.conv-icon-btn.accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.conv-icon-btn.accent:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
 .conv-composer-input {
   flex: 1;
   min-height: 38px;
@@ -1919,6 +1927,7 @@ tbody tr:hover { background: var(--surface-2); }
   justify-content: center;
 }
 .conv-composer-x:hover { color: #e5484d; background: var(--surface-3); }
+.conv-composer-x svg { width: 14px; height: 14px; }
 
 .conv-attach-preview {
   position: relative;
@@ -1980,6 +1989,25 @@ tbody tr:hover { background: var(--surface-2); }
 }
 
 .reply-list { display: flex; flex-direction: column; gap: 10px; }
+.reply-list.is-loading { opacity: 0.55; pointer-events: none; }
+
+.pager-btn {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease);
+}
+.pager-btn svg { width: 17px; height: 17px; }
+.pager-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.pager-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .reply-card {
   display: flex;
@@ -2060,6 +2088,7 @@ tbody tr:hover { background: var(--surface-2); }
   align-items: center;
   justify-content: center;
 }
+.conv-lightbox-close svg { width: 20px; height: 20px; }
 
 @media (max-width: 900px) {
   .conv-page {

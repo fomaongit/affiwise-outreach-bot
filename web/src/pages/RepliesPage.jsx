@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, resolveApiUrl } from '../api.js';
 import Skeleton from '../components/Skeleton.jsx';
+
+const LIMIT = 12;
 
 function avatarUrlFor(accountId) {
   if (!accountId) return null;
@@ -30,28 +32,67 @@ function BubbleIcon() {
   );
 }
 
-export default function RepliesPage({ onOpenConversation }) {
-  const cached = api.getCached('/conversations/replies');
-  const [replies, setReplies] = useState(() => cached?.replies ?? null);
-  const [error, setError] = useState(null);
+function ChevronLeftIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M15 18l-6-6 6-6" />
+    </svg>
+  );
+}
 
-  async function load({ force = false } = {}) {
+function ChevronRightIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  );
+}
+
+export default function RepliesPage({ onOpenConversation }) {
+  const initial = api.getCached(`/conversations/replies?page=1&limit=${LIMIT}`);
+  const [replies, setReplies] = useState(() => initial?.replies ?? null);
+  const [total, setTotal] = useState(() => initial?.total ?? 0);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(() => initial?.pages || 1);
+  const [loading, setLoading] = useState(() => !initial);
+  const [error, setError] = useState(null);
+  const loadVersion = useRef(0);
+
+  async function load(targetPage = page, { force = false } = {}) {
+    const version = ++loadVersion.current;
+    const path = `/conversations/replies?page=${targetPage}&limit=${LIMIT}`;
+    const cached = api.getCached(path);
+    if (cached) {
+      setReplies(cached.replies || []);
+      setTotal(cached.total || 0);
+      setPages(cached.pages || 1);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
-      const data = await api.get('/conversations/replies', { force });
+      const data = await api.get(path, { force });
+      if (version !== loadVersion.current) return;
       setReplies(data?.replies || []);
+      setTotal(data?.total || 0);
+      setPages(data?.pages || 1);
       setError(null);
     } catch (err) {
-      setError(err.message);
+      if (version === loadVersion.current) setError(err.message);
+    } finally {
+      if (version === loadVersion.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    load();
-    const id = setInterval(() => load({ force: true }), 30000);
+    // Always hit the server when the tab opens: a chat answered by the bot
+    // (auto-handover included) must not linger behind a stale client cache.
+    load(page, { force: true });
+    const id = setInterval(() => load(page, { force: true }), 30000);
     return () => clearInterval(id);
-  }, []);
+  }, [page]);
 
-  const loading = replies === null;
+  const firstLoad = replies === null;
 
   return (
     <div className="page">
@@ -67,10 +108,10 @@ export default function RepliesPage({ onOpenConversation }) {
             Chats where the lead's message is the latest — open one to read and reply.
           </p>
         </div>
-        {!loading && <span className="replies-count">{replies.length} waiting</span>}
+        {!firstLoad && <span className="replies-count">{total} waiting</span>}
       </section>
 
-      {loading ? (
+      {firstLoad ? (
         <div className="reply-list" aria-hidden="true">
           {Array.from({ length: 6 }, (_, index) => (
             <div className="reply-card" key={index}>
@@ -87,40 +128,70 @@ export default function RepliesPage({ onOpenConversation }) {
           <p className="muted" style={{ margin: 0 }}>No replies waiting right now.</p>
         </div>
       ) : (
-        <div className="reply-list">
-          {replies.map((reply) => (
-            <button
-              type="button"
-              key={`${reply.accountId}:${reply.peerId}`}
-              className="reply-card"
-              onClick={() => onOpenConversation?.({ accountId: reply.accountId, peerId: reply.peerId })}
-            >
-              <span className="reply-card-avatar">
-                <img
-                  src={avatarUrlFor(reply.accountId)}
-                  alt=""
-                  loading="lazy"
-                  onError={(event) => { event.currentTarget.style.display = 'none'; }}
-                />
-              </span>
-              <span className="reply-card-main">
-                <span className="reply-card-top">
-                  <span className="reply-card-name">
-                    {reply.fullName || (reply.username ? `@${reply.username}` : 'Unknown')}
-                  </span>
-                  <span className="reply-card-time">{relativeTime(reply.lastMessageAt)}</span>
+        <>
+          <div className={`reply-list ${loading ? 'is-loading' : ''}`}>
+            {replies.map((reply) => (
+              <button
+                type="button"
+                key={`${reply.accountId}:${reply.peerId}`}
+                className="reply-card"
+                onClick={() => onOpenConversation?.({ accountId: reply.accountId, peerId: reply.peerId })}
+              >
+                <span className="reply-card-avatar">
+                  <img
+                    src={avatarUrlFor(reply.accountId)}
+                    alt=""
+                    loading="lazy"
+                    onError={(event) => { event.currentTarget.style.display = 'none'; }}
+                  />
                 </span>
-                <span className="reply-card-preview">{reply.lastMessagePreview || 'Reply'}</span>
-                <span className="reply-card-meta">
-                  <span className="reply-card-account">
-                    via {reply.accountLabel || reply.accountUsername || reply.accountNumber || 'account'}
+                <span className="reply-card-main">
+                  <span className="reply-card-top">
+                    <span className="reply-card-name">
+                      {reply.fullName || (reply.username ? `@${reply.username}` : 'Unknown')}
+                    </span>
+                    <span className="reply-card-time">{relativeTime(reply.lastMessageAt)}</span>
                   </span>
-                  {reply.unreadCount > 0 && <span className="reply-card-unread">{reply.unreadCount} new</span>}
+                  <span className="reply-card-preview">{reply.lastMessagePreview || 'Reply'}</span>
+                  <span className="reply-card-meta">
+                    <span className="reply-card-account">
+                      via {reply.accountLabel || reply.accountUsername || reply.accountNumber || 'account'}
+                    </span>
+                    {reply.unreadCount > 0 && <span className="reply-card-unread">{reply.unreadCount} new</span>}
+                  </span>
                 </span>
+              </button>
+            ))}
+          </div>
+
+          {pages > 1 && (
+            <div className="pager">
+              <button
+                type="button"
+                className="pager-btn"
+                disabled={loading || page <= 1}
+                onClick={() => setPage((current) => Math.max(1, current - 1))}
+                aria-label="Previous page"
+                title="Previous"
+              >
+                <ChevronLeftIcon />
+              </button>
+              <span className="muted small">
+                {loading ? <Skeleton width={88} height={12} /> : `Page ${page} of ${pages}`}
               </span>
-            </button>
-          ))}
-        </div>
+              <button
+                type="button"
+                className="pager-btn"
+                disabled={loading || page >= pages}
+                onClick={() => setPage((current) => Math.min(pages, current + 1))}
+                aria-label="Next page"
+                title="Next"
+              >
+                <ChevronRightIcon />
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

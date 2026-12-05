@@ -504,7 +504,7 @@ router.get('/conversations/list', asyncRoute(async (req, res) => {
 
 // Chats whose latest message is a reply from the lead (across all accounts).
 router.get('/conversations/replies', asyncRoute(async (req, res) => {
-  res.json(await listLeadReplies({ limit: req.query.limit }));
+  res.json(await listLeadReplies({ page: req.query.page, limit: req.query.limit }));
 }));
 
 router.get('/conversations/messages', asyncRoute(async (req, res) => {

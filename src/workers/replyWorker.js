@@ -3,6 +3,7 @@ import { Account, Lead, SchedulerState, SendJob } from '../models/db.js';
 import { createClient, sleep, markAsRead } from '../helpers/telegram.js';
 import { classifyReply } from '../services/claudeService.js';
 import { resolveLeadPeer, sendHandoverForLead } from '../services/outreachService.js';
+import { markConversationAnswered } from '../services/conversationService.js';
 import { replyJobCancellation } from '../scheduler/replyJobState.js';
 import {
   buildUsernameChatIndex,
@@ -146,6 +147,7 @@ async function handleReply({ client, account, lead, message, myUserId, chatPeer 
       try {
         const sent = await client.sendMessage(peer, { message: STOP_THANK_YOU });
         await markAsRead(client, peer, sent);
+        await markConversationAnswered({ accountId: account._id, leadId: lead._id, preview: STOP_THANK_YOU }).catch(() => {});
       } catch {}
       await markAsRead(client, peer);
     }
@@ -178,8 +180,13 @@ async function handleReply({ client, account, lead, message, myUserId, chatPeer 
       return 'pending-handover';
     }
     try {
-      await sendHandoverForLead({ account, lead, client });
+      const handover = await sendHandoverForLead({ account, lead, client });
       await markAsRead(client, peer);
+      await markConversationAnswered({
+        accountId: account._id,
+        leadId: lead._id,
+        preview: handover?.text || null,
+      }).catch(() => {});
       await Lead.updateOne(
         { _id: lead._id },
         {
@@ -247,8 +254,13 @@ async function scanAccount({ accountId, leads }) {
         : null;
       if (lead.handoverPending && !latestAccount?.outreachOnHold) {
         try {
-          await sendHandoverForLead({ account, lead, client });
+          const handover = await sendHandoverForLead({ account, lead, client });
           await markAsRead(client, await resolveLeadPeer(client, lead));
+          await markConversationAnswered({
+            accountId: account._id,
+            leadId: lead._id,
+            preview: handover?.text || null,
+          }).catch(() => {});
           await Lead.updateOne(
             { _id: lead._id, handoverPending: true },
             {

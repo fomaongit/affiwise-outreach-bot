@@ -77,7 +77,7 @@ async function sendHandover(client, lead) {
   const peer = await resolveLeadPeer(client, lead);
   const sent = await client.sendMessage(peer, { message: text });
   await markAsRead(client, peer, sent);
-  return { ok: true };
+  return { ok: true, text, messageId: sent?.id ?? null };
 }
 
 // Telegram errors that mean the lead can never be reached again: they blocked
