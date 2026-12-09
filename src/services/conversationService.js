@@ -3,6 +3,7 @@ import { CustomFile } from 'telegram/client/uploads.js';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
 import { Account, Conversation, ConversationMessage } from '../models/db.js';
 import { createClient } from '../helpers/telegram.js';
+import { countIncomingAfterLastReply } from './replyUnread.js';
 
 // ---------------------------------------------------------------------------
 // Conversation service (DB-backed, read-only)
@@ -255,6 +256,13 @@ export async function listLeadReplies({ page, limit } = {}) {
   ).lean();
   const accountMap = new Map(accounts.map((account) => [String(account._id), account]));
 
+  // "n new" is derived from the stored thread (messages the lead sent after our
+  // last reply) rather than Telegram's dialog.unreadCount, which the bot's own
+  // read receipts keep resetting.
+  const unreadByConversation = await countLeadMessagesSinceLastReply(
+    conversations.map((conversation) => conversation._id)
+  );
+
   return {
     replies: conversations
       .filter((conversation) => accountMap.has(String(conversation.accountId)))
@@ -271,11 +279,23 @@ export async function listLeadReplies({ page, limit } = {}) {
           username: conversation.username,
           lastMessagePreview: conversation.lastMessagePreview,
           lastMessageAt: conversation.lastMessageAt ? conversation.lastMessageAt.toISOString() : null,
-          unreadCount: conversation.unreadCount || 0,
+          unreadCount: unreadByConversation.get(String(conversation._id)) || 0,
         };
       }),
     ...meta,
   };
+}
+
+// Per-conversation count of lead messages received after our last reply.
+async function countLeadMessagesSinceLastReply(conversationIds) {
+  if (!conversationIds.length) return new Map();
+
+  const messages = await ConversationMessage.find(
+    { conversationId: { $in: conversationIds } },
+    { conversationId: 1, direction: 1, telegramMessageId: 1 }
+  ).lean();
+
+  return countIncomingAfterLastReply(messages);
 }
 
 // Mark a conversation's latest message as outgoing the moment we answer, so
