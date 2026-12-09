@@ -69,26 +69,26 @@
 }
 
 [data-theme="dark"] {
-  --bg: #0a0c14;
-  --bg-grad: radial-gradient(1000px 500px at 85% -10%, rgba(99, 102, 241, 0.18), transparent 60%),
-            radial-gradient(800px 450px at -10% 110%, rgba(236, 72, 153, 0.12), transparent 55%),
-            linear-gradient(180deg, #0a0c14 0%, #0d101b 100%);
+  --bg: #0a0a0c;
+  --bg-grad: radial-gradient(1000px 500px at 85% -10%, rgba(214, 217, 226, 0.05), transparent 60%),
+            radial-gradient(800px 450px at -10% 110%, rgba(168, 171, 182, 0.045), transparent 55%),
+            linear-gradient(180deg, #08080a 0%, #101014 100%);
 
-  --surface: #141826;
-  --surface-2: #1a1f30;
-  --surface-3: #222840;
+  --surface: #141416;
+  --surface-2: #1b1b1f;
+  --surface-3: #232327;
 
   --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.16);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.62);
 
-  --text: #eef1f9;
-  --text-2: #cbd3e6;
-  --muted: #94a3b8;
-  --muted-2: #64748b;
+  --text: #ececee;
+  --text-2: #c9cacf;
+  --muted: #9a9ba2;
+  --muted-2: #6c6d74;
 
   --accent-soft: rgba(99, 102, 241, 0.18);
   --ok-soft: rgba(16, 185, 129, 0.18);
@@ -96,17 +96,17 @@
   --error-soft: rgba(239, 68, 68, 0.18);
 
   /* KPI accent tones (dark) */
-  --t-indigo: #818cf8;
-  --t-blue: #60a5fa;
-  --t-violet: #a78bfa;
-  --t-cyan: #22d3ee;
-  --t-teal: #2dd4bf;
-  --t-emerald: #34d399;
-  --t-green: #4ade80;
-  --t-amber: #fbbf24;
-  --t-orange: #fb923c;
-  --t-rose: #fb7185;
-  --t-pink: #f472b6;
+  --t-indigo: #a5a8b6;
+  --t-blue: #b6b9c4;
+  --t-violet: #c4c6cf;
+  --t-cyan: #aeb2bf;
+  --t-teal: #a9adb9;
+  --t-emerald: #b8bcc7;
+  --t-green: #c2c5ce;
+  --t-amber: #d0d2d9;
+  --t-orange: #cfd1d8;
+  --t-rose: #d6d7dd;
+  --t-pink: #d1d3db;
 }
 
 * { box-sizing: border-box; }
@@ -486,6 +486,7 @@ h1, h2, h3 { font-family: var(--font-display); color: var(--text); }
 .kpi-orange { --kpi: var(--t-orange); }
 .kpi-rose { --kpi: var(--t-rose); }
 .kpi-pink { --kpi: var(--t-pink); }
+.kpi-danger { --kpi: var(--error); }
 /* Increase the fill enough to distinguish each card against the dark canvas. */
 [data-theme="dark"] .kpi-card {
   --kpi-bg: color-mix(in srgb, var(--kpi) 24%, var(--surface));
@@ -1216,6 +1217,7 @@ tbody tr:hover { background: var(--surface-2); }
   margin-bottom: 16px;
   flex-wrap: wrap;
 }
+.accounts-toolbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
 /* ============================================================
    Country combobox — custom dropdown matching the input width
@@ -1469,6 +1471,24 @@ tbody tr:hover { background: var(--surface-2); }
 .start-stop-btn .state-icon { font-size: 28px; line-height: 1; }
 .start-stop-btn:disabled { opacity: 0.6; cursor: not-allowed; animation: none; }
 
+/* Shown instead of the start/stop button when no account can send. */
+.hero-restricted {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  padding: 26px 24px;
+  border-radius: var(--radius-lg);
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-2);
+  color: var(--muted);
+  text-align: center;
+}
+.hero-restricted strong { font-family: var(--font-display); font-size: 17px; color: var(--text); }
+.hero-restricted span { font-size: 13px; line-height: 1.5; }
+.hero-restricted-icon { font-size: 30px; line-height: 1; }
+
 .home-subtitle {
   margin-top: 22px;
   font-size: 13px;
@@ -1615,6 +1635,7 @@ tbody tr:hover { background: var(--surface-2); }
   overflow: hidden;
   padding: 0;
 }
+.conv-chat-col { position: relative; }
 
 .conv-list-head { padding: 14px 14px 10px; border-bottom: 1px solid var(--border); }
 .conv-search {
@@ -1738,6 +1759,40 @@ tbody tr:hover { background: var(--surface-2); }
 }
 [data-theme="dark"] .conv-thread { background: var(--bg); }
 
+/* Jump-to-latest pill — only rendered while the user is scrolled up. It stays
+   translucent so it never blocks the chat, and solidifies on hover. */
+.conv-scroll-btn {
+  position: absolute;
+  right: 16px;
+  bottom: 92px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  z-index: 6;
+  opacity: 0.45;
+  animation: conv-scroll-in 0.28s var(--ease);
+  transition: opacity 0.25s var(--ease), transform 0.25s var(--ease), color 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+.conv-scroll-btn svg { width: 20px; height: 20px; }
+.conv-scroll-btn:hover {
+  opacity: 1;
+  color: var(--accent);
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+@keyframes conv-scroll-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 0.45; transform: translateY(0); }
+}
+
 .conv-thread-state { margin: auto; text-align: center; color: var(--muted); font-size: 13px; max-width: 320px; }
 
 .conv-msg { display: flex; align-items: center; gap: 6px; }
@@ -1833,7 +1888,7 @@ tbody tr:hover { background: var(--surface-2); }
 .conv-file-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
 .conv-file-meta { font-size: 12px; color: var(--muted); }
 
-.conv-text { white-space: pre-wrap; line-height: 1.45; font-size: 13.5px; color: var(--text); }
+.conv-text { white-space: pre-wrap; line-height: 1.42; font-size: 12.5px; color: var(--text); }
 
 .conv-foot {
   display: flex;

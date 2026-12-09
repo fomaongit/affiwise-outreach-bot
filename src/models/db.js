@@ -329,6 +329,11 @@ const schedulerStateSchema = new Schema(
     lastShutdownAt: { type: Date, default: null },
     outreachEnabled: { type: Boolean, default: false },
     masterSchedulerEnabled: { type: Boolean, default: false },
+    // Distinguishes an automatic pause (all accounts restricted, resumes by
+    // itself when one recovers) from a manual stop (stays stopped).
+    outreachAutoPaused: { type: Boolean, default: false },
+    autoPausedAt: { type: Date, default: null },
+    autoPausedReason: { type: String, default: null },
   },
   { timestamps: true }
 );

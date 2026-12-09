@@ -4,25 +4,56 @@ import { detachAccountProxy } from './proxyService.js';
 
 const SPAMBOT = 'spambot';
 const SPAMBOT_ID = '178220800';
-const HEALTHY_REPLY = 'Good news, no limits are currently applied to your account. You’re free as a bird!';
-const PERMANENT_REPLY_BODY = `I’m very sorry that you had to contact me. Unfortunately, some actions can trigger a harsh response from our anti-spam systems. If you think your account was limited by mistake, you can submit a complaint to our moderators.
 
-While the account is limited, you will not be able to send messages to people who do not have your number in their phone contacts or add them to groups and channels. Of course, when people contact you first, you can always reply to them.`;
+// Matched by substring (not byte-exact) so the classification survives the
+// curly/straight apostrophe variants, trailing punctuation and Telegram's
+// wording tweaks that previously left accounts stuck in `limited`.
+const HEALTHY_PATTERN = /no limits are currently applied to your account/i;
+const PERMANENT_PATTERN = /very sorry that you had to contact me/i;
+const BLOCKED_PATTERN = /blocked for violations of the telegram terms of service/i;
+const TEMPORARY_PATTERN = /(limited until|automatically released on)/i;
+
+const MONTH_INDEX = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+};
+
+// Parse the automatic-release timestamp Telegram embeds in a temporary
+// restriction notice, e.g. "limited until 25 Nov 2026, 17:36 UTC".
+export function parseRestrictionDate(text) {
+  const match = /(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})\s*UTC/i.exec(String(text || ''));
+  if (!match) return null;
+  const month = MONTH_INDEX[match[2].slice(0, 3).toLowerCase()];
+  if (month == null) return null;
+  const date = new Date(Date.UTC(
+    Number(match[3]),
+    month,
+    Number(match[1]),
+    Number(match[4]),
+    Number(match[5]),
+    0
+  ));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
 
 export function parseSpamBotReply(text) {
   if (typeof text !== 'string' || text.length === 0) return { state: 'unknown', until: null };
   const reply = text.replace(/\r\n/g, '\n');
-  if (reply === HEALTHY_REPLY) {
+
+  // The only healthy response — clear any restriction and rewind to active.
+  if (HEALTHY_PATTERN.test(reply)) {
     return { state: 'good', until: null };
   }
 
-  const greetingEnd = reply.indexOf('\n\n');
-  if (greetingEnd > 0) {
-    const greeting = reply.slice(0, greetingEnd);
-    const body = reply.slice(greetingEnd + 2);
-    if (/^Hello [^\r\n]+!$/.test(greeting) && body === PERMANENT_REPLY_BODY) {
-      return { state: 'banned', until: null };
-    }
+  // Permanent bans: either the anti-spam "very sorry" notice or Telegram's
+  // "blocked for violations of the Terms of Service" notice.
+  if (PERMANENT_PATTERN.test(reply) || BLOCKED_PATTERN.test(reply)) {
+    return { state: 'banned', until: null };
+  }
+
+  // Temporary restriction — capture its automatic release date when present.
+  if (TEMPORARY_PATTERN.test(reply)) {
+    return { state: 'limited_temp', until: parseRestrictionDate(reply) };
   }
 
   return { state: 'limited_temp', until: null };
@@ -105,29 +136,27 @@ export async function checkAccountHealth(account) {
 
     if (parsed.state === 'limited_temp') {
       if (!storedBan) status = 'limited';
-      reason = storedBan ? account.health?.reason : 'Temporarily restricted by Telegram';
       restrictionType = storedBan ? null : 'temporary';
-      restrictedUntil = null;
+      restrictedUntil = storedBan ? null : parsed.until;
+      reason = storedBan
+        ? account.health?.reason
+        : (parsed.until
+          ? `Temporarily limited by Telegram until ${parsed.until.toISOString()}`
+          : 'Temporarily restricted by Telegram');
     } else if (parsed.state === 'banned') {
       status = 'banned';
       reason = 'Telegram permanently restricted or banned this account';
       restrictionType = null;
       restrictedUntil = null;
     } else if (parsed.state === 'good') {
-      const priorSpamBotRestriction = (
-        ['temporary', 'permanent', 'unverified'].includes(restrictionType)
-        || /^(limited until|temporarily limited|long-term restriction|permanently restricted|telegram confirms a restriction)/i.test(reason || '')
-      );
-      if (!storedBan && status === 'limited' && priorSpamBotRestriction) status = 'active';
-      if (storedBan) {
-        healthStatus = 'bad';
-      } else if (status === 'active' || priorSpamBotRestriction) {
-        reason = null;
-        restrictionType = null;
-        restrictedUntil = null;
-      } else {
-        healthStatus = 'bad';
-      }
+      // SpamBot reports no limits — always rewind to active, whatever the
+      // previously stored restriction (or lack of one) looked like. A stale
+      // `banned` flag must not survive an authoritative healthy reply.
+      status = 'active';
+      healthStatus = 'good';
+      reason = null;
+      restrictionType = null;
+      restrictedUntil = null;
     }
 
     await Account.updateOne(
@@ -145,7 +174,9 @@ export async function checkAccountHealth(account) {
       }
     );
 
-    if (parsed.state === 'banned' || storedBan) {
+    // Release the proxy only for accounts that are still banned — a healthy
+    // reply rewinds the account to active and must keep its proxy.
+    if (status === 'banned') {
       await detachAccountProxy(account._id);
     }
     return { ok: true, state: parsed.state, until: parsed.until, reply: replyText.slice(0, 200) };
@@ -192,18 +223,27 @@ export async function checkAccountHealth(account) {
   }
 }
 
-// Run health checks for all active accounts (daily).
-export async function runHealthChecks() {
+// Run health checks for every account that can be checked (daily). This
+// includes banned / needs-relogin accounts so SpamBot can rewind ones whose
+// restriction was lifted — keeping the dashboard tallies honest. Paused
+// accounts are skipped (they're parked pending a proxy, not restricted).
+export async function runHealthChecks({ force = false } = {}) {
+  const now = Date.now();
   const accounts = await Account.find({
     session: { $ne: null },
-    $or: [
-      { status: 'active' },
-      { status: 'limited' },
-    ],
+    status: { $ne: 'paused' },
   }).lean();
 
-  const results = { checked: 0, good: 0, limited: 0, banned: 0, failed: 0 };
+  const results = { checked: 0, good: 0, limited: 0, banned: 0, skipped: 0, failed: 0 };
   for (const account of accounts) {
+    // A known temporary restriction is not re-checked continually — wait until
+    // its release date has passed, then verify the lift with /start. A forced
+    // sweep (manual reconcile) ignores this and checks everything right now.
+    const until = account.health?.restrictedUntil ? new Date(account.health.restrictedUntil).getTime() : null;
+    if (!force && account.status === 'limited' && until && until > now) {
+      results.skipped += 1;
+      continue;
+    }
     results.checked += 1;
     const result = await checkAccountHealth(account);
     if (result.state === 'good') results.good += 1;
@@ -213,4 +253,29 @@ export async function runHealthChecks() {
     await sleep(2000);
   }
   return results;
+}
+
+// Confirm temporary restrictions whose release date has just passed. Instead of
+// re-sending /start every day while an account is limited, we wait for the date
+// Telegram gave us, then send a single /start to verify the lift and rewind the
+// account to active. Capped per tick so a large batch cannot hold the lock long.
+export async function runDueRestrictionChecks({ now = new Date(), limit = 5 } = {}) {
+  const due = await Account.find({
+    status: 'limited',
+    session: { $ne: null },
+    'health.restrictionType': 'temporary',
+    'health.restrictedUntil': { $ne: null, $lte: now },
+  }).limit(Math.max(1, limit)).lean();
+
+  if (!due.length) return { checked: 0, good: 0, pending: 0 };
+  let good = 0;
+  let pending = 0;
+  for (const account of due) {
+    const result = await checkAccountHealth(account);
+    if (result.state === 'good') good += 1;
+    else if (result.state?.startsWith('limited')) pending += 1;
+    await sleep(2000);
+  }
+  if (due.length) console.log(`[HEALTH] release-date checks — checked=${due.length} rewound=${good} still-limited=${pending}`);
+  return { checked: due.length, good, pending };
 }

@@ -181,6 +181,14 @@ export async function deleteAccounts(ids) {
   return { deleted, reassigned };
 }
 
+// Remove every account Telegram has permanently restricted or banned, so a
+// pool clogged with dead sessions can be flushed in one action.
+export async function deleteBannedAccounts() {
+  const banned = await Account.find({ status: 'banned' }, { _id: 1 }).lean();
+  if (!banned.length) return { deleted: 0, reassigned: 0 };
+  return deleteAccounts(banned.map((account) => String(account._id)));
+}
+
 export async function getOrders({ limit = 20 } = {}) {
   const orders = await PurchaseOrder.find({}).sort({ createdAt: -1 }).limit(Math.min(100, Number(limit) || 20)).lean();
   const purchases = await Purchase.find({}).sort({ createdAt: -1 }).limit(50).lean();

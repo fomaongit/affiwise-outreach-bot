@@ -86,6 +86,15 @@ export function previewFromMessage(message) {
   }
 }
 
+// Newest message that came from the peer (not us). gramjs returns the window
+// newest-first, so the first non-outgoing message is the peer's latest. Used to
+// keep SpamBot conversations highlight on SpamBot's newest notice rather than
+// the /start we send during health checks.
+export function latestIncomingMessage(messages = []) {
+  if (!Array.isArray(messages)) return null;
+  return messages.find((message) => !message?.out) || null;
+}
+
 export function buildInputPeer(peerId, accessHash) {
   // Access hashes are required to address a peer from a fresh (uncached) client.
   if (accessHash != null && accessHash !== '') {
@@ -396,13 +405,17 @@ export async function refreshConversation({ accountId, peerId }) {
     }
 
     const last = Array.isArray(messages) ? messages[0] : null;
+    // SpamBot conversations highlight SpamBot's latest notice, not our /start.
+    const highlight = (existing?.isSpambot && Array.isArray(messages))
+      ? (latestIncomingMessage(messages) || last)
+      : last;
     const conversationDoc = {
       accessHash,
       username: entity?.username || existing?.username || null,
       fullName: entity ? userDisplayName(entity) : (existing?.fullName || null),
-      lastMessageAt: last?.date ? new Date(last.date * 1000) : (existing?.lastMessageAt || null),
-      lastMessagePreview: last ? previewFromMessage(last) : (existing?.lastMessagePreview || null),
-      lastMessageDirection: last ? (last.out ? 'outgoing' : 'incoming') : (existing?.lastMessageDirection || null),
+      lastMessageAt: highlight?.date ? new Date(highlight.date * 1000) : (existing?.lastMessageAt || null),
+      lastMessagePreview: highlight ? previewFromMessage(highlight) : (existing?.lastMessagePreview || null),
+      lastMessageDirection: highlight ? (highlight.out ? 'outgoing' : 'incoming') : (existing?.lastMessageDirection || null),
       unreadCount: Number(dialog?.unreadCount ?? existing?.unreadCount ?? 0),
       readOutboxMaxId,
       syncedAt: new Date(),

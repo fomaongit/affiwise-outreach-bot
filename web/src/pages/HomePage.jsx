@@ -74,6 +74,12 @@ const IGNORED_ICON = (
     <path d="m4 4 16 16" />
   </svg>
 );
+const BANNED_ICON = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6z" />
+    <path d="M9.3 9.3l5.4 5.4M14.7 9.3l-5.4 5.4" />
+  </svg>
+);
 
 export default function HomePage() {
   const initialStats = api.getCached('/home/stats');
@@ -144,6 +150,23 @@ export default function HomePage() {
   }
 
   const counts = stats?.counts || {};
+  const byStatus = quantity?.byStatus || [];
+  const restrictedCount = byStatus
+    .filter((row) => ['banned', 'limited', 'needs_relogin'].includes(row.status))
+    .reduce((sum, row) => sum + row.count, 0);
+  const activeAccountCount = byStatus
+    .filter((row) => row.status === 'active')
+    .reduce((sum, row) => sum + row.count, 0);
+  const bannedCount = byStatus
+    .filter((row) => row.status === 'banned')
+    .reduce((sum, row) => sum + row.count, 0);
+  const totalAccounts = quantity?.total ?? 0;
+  // No usable account at all — a red "Running" toggle is meaningless.
+  const allRestricted = totalAccounts > 0 && activeAccountCount === 0;
+  // The backend pauses outreach on its own when nothing can send, and resumes
+  // when an account recovers. A manual stop leaves this flag false.
+  const autoPaused = Boolean(stats?.outreachAutoPaused);
+  const outreachUnavailable = allRestricted || autoPaused;
 
   const kpis = [
     {
@@ -216,6 +239,14 @@ export default function HomePage() {
       tone: 'pink',
       title: 'Pending jobs assigned to active, unheld accounts with sessions and bound proxies.',
     },
+    {
+      label: 'Banned accounts',
+      value: bannedCount,
+      icon: BANNED_ICON,
+      tone: 'danger',
+      pending: quantity === null,
+      title: 'Accounts Telegram permanently restricted or banned — they cannot send messages. Flush them from the Accounts tab.',
+    },
   ];
   const healthCounts = new Map();
   for (const row of quantity?.byStatus || []) {
@@ -234,22 +265,38 @@ export default function HomePage() {
       {startMsg && <div className="alert success">{startMsg}</div>}
 
       <section className="home-hero">
-        <button
-          className={`start-stop-btn ${running ? 'running' : ''}`}
-          onClick={() => setConfirmAction(running ? 'stop' : 'start')}
-          disabled={busy || stats === null}
-          aria-pressed={running === true}
-        >
-          <span className="state-icon">{stats === null ? <Skeleton width={18} height={18} /> : running ? '⏸' : '▶'}</span>
-          <span className="state-action">{stats === null ? <Skeleton width={66} height={18} /> : running ? 'Running' : 'Start'}</span>
-          <span className="state-label">outreach</span>
-        </button>
+        {outreachUnavailable ? (
+          <div className="hero-restricted" role="status">
+            <span className="hero-restricted-icon" aria-hidden="true">⛔</span>
+            <strong>{autoPaused ? 'Outreach auto-paused' : 'No usable accounts'}</strong>
+            <span>
+              {autoPaused
+                ? 'Every account is currently unable to send. Outreach will resume by itself as soon as one account recovers — no restart needed.'
+                : 'Every account is restricted, banned or inactive, so the outreach scheduler has nothing to send with. Temporary limits lift automatically; banned accounts need a re-login or a flush.'}
+            </span>
+          </div>
+        ) : (
+          <button
+            className={`start-stop-btn ${running ? 'running' : ''}`}
+            onClick={() => setConfirmAction(running ? 'stop' : 'start')}
+            disabled={busy || stats === null}
+            aria-pressed={running === true}
+          >
+            <span className="state-icon">{stats === null ? <Skeleton width={18} height={18} /> : running ? '⏸' : '▶'}</span>
+            <span className="state-action">{stats === null ? <Skeleton width={66} height={18} /> : running ? 'Running' : 'Start'}</span>
+            <span className="state-label">outreach</span>
+          </button>
+        )}
         <p className="home-subtitle">
           {stats === null
             ? <Skeleton width="min(360px, 80vw)" height={14} />
-            : running
-              ? 'Outreach is live — sending per the 24h schedule.'
-              : 'Tap to start the outreach scheduler.'}
+            : autoPaused
+              ? 'Auto-paused — resumes on its own once an account is active again.'
+              : allRestricted
+                ? 'Add or recover an active account to resume outreach.'
+                : running
+                  ? 'Outreach is live — sending per the 24h schedule.'
+                  : 'Tap to start the outreach scheduler.'}
         </p>
       </section>
 
@@ -260,7 +307,7 @@ export default function HomePage() {
               <div className="kpi-icon">{kpi.icon}</div>
             </div>
             <div className="kpi-num">
-              {stats === null ? <Skeleton width={48} height={28} /> : Number(kpi.value || 0).toLocaleString()}
+              {stats === null || kpi.pending ? <Skeleton width={48} height={28} /> : Number(kpi.value || 0).toLocaleString()}
             </div>
             <div className="kpi-lbl">{kpi.label}</div>
           </div>
@@ -294,9 +341,7 @@ export default function HomePage() {
             </div>
             <div className="stat">
               <span className="stat-value">
-                {quantity === null
-                  ? <Skeleton width={42} height={22} />
-                  : (quantity.byStatus || []).filter((r) => ['banned', 'limited', 'needs_relogin'].includes(r.status)).reduce((s, r) => s + r.count, 0)}
+                {quantity === null ? <Skeleton width={42} height={22} /> : restrictedCount}
               </span>
               <span className="stat-label">Restricted</span>
             </div>

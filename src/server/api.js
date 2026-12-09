@@ -17,6 +17,7 @@ import {
   getMetadataAnalytics,
   listAccounts,
   deleteAccounts,
+  deleteBannedAccounts,
   getOrders,
 } from '../services/accountService.js';
 import { proxyPoolSummary, invalidateProxyPool, addProxies, removeProxy, listProxies, seedFromFile, reassignUnboundAccounts } from '../services/proxyService.js';
@@ -95,6 +96,8 @@ router.get('/home/stats', asyncRoute(async (req, res) => {
   res.json({
     outreachRunning: modes.outreachEnabled,
     masterSchedulerRunning: modes.masterSchedulerEnabled,
+    outreachAutoPaused: modes.outreachAutoPaused,
+    autoPausedReason: modes.autoPausedReason,
     counts: {
       accounts,
       activeAccounts,
@@ -271,6 +274,11 @@ router.delete('/accounts', asyncRoute(async (req, res) => {
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'ids_required' });
   const result = await deleteAccounts(ids);
   res.json({ ok: true, ...result });
+}));
+
+// Flush every account Telegram has permanently banned.
+router.post('/accounts/flush-banned', asyncRoute(async (req, res) => {
+  res.json({ ok: true, ...await deleteBannedAccounts() });
 }));
 
 router.get('/analytics/quantity', asyncRoute(async (req, res) => {

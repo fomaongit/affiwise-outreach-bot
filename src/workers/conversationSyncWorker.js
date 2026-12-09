@@ -5,6 +5,7 @@ import { createClient, sleep } from '../helpers/telegram.js';
 import {
   buildInputPeer,
   buildMessageData,
+  latestIncomingMessage,
   previewFromMessage,
   proxyConfig,
   userDisplayName,
@@ -131,6 +132,23 @@ async function syncAccount(account, leadIndex) {
       const readOutboxMaxId = Number(dialog.dialog?.readOutboxMaxId || 0);
       const last = dialog.message;
 
+      // Fetch the recent window up-front so SpamBot threads can highlight
+      // SpamBot's own latest notice rather than our trailing /start.
+      let messages = [];
+      let fetched = true;
+      try {
+        messages = await client.getMessages(entity, { limit: MESSAGE_LIMIT });
+      } catch (error) {
+        result.error = error.message;
+        fetched = false;
+      }
+
+      // SpamBot conversations highlight SpamBot's newest message, other chats
+      // highlight the true last message.
+      const highlight = isSpambot
+        ? (latestIncomingMessage(messages) || last)
+        : last;
+
       const conversationDoc = {
         accountId,
         peerId,
@@ -139,9 +157,9 @@ async function syncAccount(account, leadIndex) {
         fullName: userDisplayName(entity),
         isSpambot,
         leadId: lead ? String(lead._id) : null,
-        lastMessageAt: last?.date ? new Date(last.date * 1000) : null,
-        lastMessagePreview: last ? previewFromMessage(last) : null,
-        lastMessageDirection: last ? (last.out ? 'outgoing' : 'incoming') : null,
+        lastMessageAt: highlight?.date ? new Date(highlight.date * 1000) : null,
+        lastMessagePreview: highlight ? previewFromMessage(highlight) : null,
+        lastMessageDirection: highlight ? (highlight.out ? 'outgoing' : 'incoming') : null,
         unreadCount: Number(dialog.unreadCount || 0),
         readOutboxMaxId,
         syncedAt: now,
@@ -165,14 +183,9 @@ async function syncAccount(account, leadIndex) {
         { new: true, upsert: true, setDefaultsOnInsert: true }
       );
 
-      // Fetch and replace the recent message window.
-      let messages = [];
-      try {
-        messages = await client.getMessages(entity, { limit: MESSAGE_LIMIT });
-      } catch (error) {
-        result.error = error.message;
-        continue;
-      }
+      // The message window was already fetched above; if that failed, keep the
+      // stored conversation but leave its messages untouched.
+      if (!fetched) continue;
 
       const messageDocs = messages
         .map((message) =>

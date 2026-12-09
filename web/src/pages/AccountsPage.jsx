@@ -47,6 +47,7 @@ export default function AccountsPage() {
   const [selected, setSelected] = useState(new Set());
   const [confirm, setConfirm] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [bannedCount, setBannedCount] = useState(0);
 
   // Proxy form state
   const [proxyLines, setProxyLines] = useState('');
@@ -68,6 +69,9 @@ export default function AccountsPage() {
       setAccountsLoaded(true);
       setError(null);
       setSelected(new Set());
+      api.get('/analytics/quantity')
+        .then((q) => setBannedCount((q?.byStatus || []).filter((r) => r.status === 'banned').reduce((s, r) => s + r.count, 0)))
+        .catch(() => {});
     } catch (err) {
       if (version === accountsLoadVersion.current) setError(err.message);
     } finally {
@@ -115,12 +119,21 @@ export default function AccountsPage() {
   function openSingleLogout(account) {
     setConfirm({ ids: [account.id], count: 1, bulk: false, label: account.username ? `@${account.username}` : account.number });
   }
+  function openFlushBanned() {
+    if (!bannedCount) return;
+    setConfirm({ type: 'flush', count: bannedCount });
+  }
   async function executeLogout() {
     if (!confirm) return;
     setBusy(true);
     try {
-      if (confirm.ids.length === 1) await api.delete(`/accounts/${confirm.ids[0]}`);
-      else await api.delete('/accounts', { ids: confirm.ids });
+      if (confirm.type === 'flush') {
+        await api.post('/accounts/flush-banned', {});
+      } else if (confirm.ids.length === 1) {
+        await api.delete(`/accounts/${confirm.ids[0]}`);
+      } else {
+        await api.delete('/accounts', { ids: confirm.ids });
+      }
       setConfirm(null);
       loadAccounts();
     } catch (err) {
@@ -194,9 +207,14 @@ export default function AccountsPage() {
         <section className="card">
           <div className="accounts-toolbar">
             <h2 style={{ margin: 0 }}>Accounts ({accountsLoading || !accountsLoaded ? <Skeleton width={36} height={18} /> : data.total})</h2>
-            {selected.size > 0 && (
-              <button className="btn danger" onClick={openBulkLogout}>Logout {selected.size} selected</button>
-            )}
+            <div className="accounts-toolbar-actions">
+              <button className="btn ghost" onClick={openFlushBanned} disabled={!bannedCount || busy}>
+                Flush banned{bannedCount ? ` (${bannedCount})` : ''}
+              </button>
+              {selected.size > 0 && (
+                <button className="btn danger" onClick={openBulkLogout}>Logout {selected.size} selected</button>
+              )}
+            </div>
           </div>
 
           <div className="row">
@@ -401,17 +419,23 @@ export default function AccountsPage() {
       {confirm && (
         <div className="modal-overlay" onClick={() => !busy && setConfirm(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Confirm logout</h3>
+            <h3>{confirm.type === 'flush' ? 'Flush banned accounts?' : 'Confirm logout'}</h3>
             <p className="muted">
-              {confirm.bulk
-                ? `This will permanently remove ${confirm.count} account${confirm.count > 1 ? 's' : ''} from the database.`
-                : `This will permanently remove ${confirm.label} from the database.`}
+              {confirm.type === 'flush'
+                ? `This will permanently remove all ${confirm.count} banned account${confirm.count > 1 ? 's' : ''} from the database.`
+                : confirm.bulk
+                  ? `This will permanently remove ${confirm.count} account${confirm.count > 1 ? 's' : ''} from the database.`
+                  : `This will permanently remove ${confirm.label} from the database.`}
               {' '}This action cannot be undone.
             </p>
             <div className="modal-actions">
               <button className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
               <button className="btn danger" disabled={busy} onClick={executeLogout}>
-                {busy ? 'Removing...' : `Logout ${confirm.count} account${confirm.count > 1 ? 's' : ''}`}
+                {busy
+                  ? 'Removing...'
+                  : confirm.type === 'flush'
+                    ? `Flush ${confirm.count} account${confirm.count > 1 ? 's' : ''}`
+                    : `Logout ${confirm.count} account${confirm.count > 1 ? 's' : ''}`}
               </button>
             </div>
           </div>

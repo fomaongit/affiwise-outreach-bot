@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Account, Lead, SendJob, SchedulerState } from '../models/db.js';
 import { getSettings } from '../services/accountService.js';
 import { startReplyWorker, stopReplyWorker } from '../workers/replyWorker.js';
-import { runHealthChecks } from '../services/healthCheck.js';
+import { runHealthChecks, runDueRestrictionChecks } from '../services/healthCheck.js';
 import { createClient, sleep } from '../helpers/telegram.js';
 import { sendFollowUp, isLeadUnreachableError } from '../services/outreachService.js';
 import { FOLLOWUP_DELAYS } from '../services/outreachTemplates.js';
@@ -29,18 +29,30 @@ export async function getSchedulerModes() {
   const state = await SchedulerState.findOne({ key: 'outreach' }, {
     outreachEnabled: 1,
     masterSchedulerEnabled: 1,
+    outreachAutoPaused: 1,
+    autoPausedReason: 1,
   }).lean();
   return {
     outreachEnabled: Boolean(state?.outreachEnabled),
     masterSchedulerEnabled: Boolean(state?.masterSchedulerEnabled),
+    outreachAutoPaused: Boolean(state?.outreachAutoPaused),
+    autoPausedReason: state?.autoPausedReason || null,
   };
 }
 
 export async function setSchedulerMode(mode, enabled) {
   const field = mode === 'master' ? 'masterSchedulerEnabled' : 'outreachEnabled';
+  const update = { $set: { [field]: Boolean(enabled) } };
+  // A manual start/stop always clears the auto-pause marker, so the scheduler
+  // never silently re-enables itself against the operator's intent.
+  if (mode === 'outreach') {
+    update.$set.outreachAutoPaused = false;
+    update.$set.autoPausedAt = null;
+    update.$set.autoPausedReason = null;
+  }
   const state = await SchedulerState.findOneAndUpdate(
     { key: 'outreach' },
-    { $set: { [field]: Boolean(enabled) } },
+    update,
     { new: true, upsert: true, setDefaultsOnInsert: true }
   );
   if (mode === 'master' && enabled) await rescheduleOverdueMaster(new Date());
@@ -49,7 +61,34 @@ export async function setSchedulerMode(mode, enabled) {
   return {
     outreachEnabled: Boolean(state.outreachEnabled),
     masterSchedulerEnabled: Boolean(state.masterSchedulerEnabled),
+    outreachAutoPaused: Boolean(state.outreachAutoPaused),
+    autoPausedReason: state.autoPausedReason || null,
   };
+}
+
+// Automatically pause outreach because no account can send (all restricted,
+// banned or otherwise unusable). The scheduler keeps ticking so it can detect
+// the recovery and resume by itself.
+export async function autoPauseOutreach(reason = 'no-usable-accounts') {
+  const state = await SchedulerState.findOneAndUpdate(
+    { key: 'outreach' },
+    { $set: { outreachEnabled: false, outreachAutoPaused: true, autoPausedAt: new Date(), autoPausedReason: reason } },
+    { new: true, upsert: true, setDefaultsOnInsert: true }
+  );
+  console.log(`[SCHEDULER] auto-paused outreach (${reason}) — will resume when an account recovers`);
+  return state;
+}
+
+// Undo an automatic pause once an account is usable again.
+export async function autoResumeOutreach() {
+  const state = await SchedulerState.findOneAndUpdate(
+    { key: 'outreach' },
+    { $set: { outreachEnabled: true, outreachAutoPaused: false, autoPausedAt: null, autoPausedReason: null } },
+    { new: true }
+  );
+  startScheduler();
+  console.log('[SCHEDULER] auto-resumed outreach — an account is active again');
+  return state;
 }
 
 async function rescheduleOverdueMaster(now) {
@@ -87,7 +126,8 @@ export async function restoreScheduler() {
   await reconcileDailyPlanIfNeeded().catch((error) => {
     console.error('[SCHEDULER] daily plan reconciliation failed:', error.message);
   });
-  if (modes.outreachEnabled || modes.masterSchedulerEnabled) startScheduler();
+  // A scheduler left auto-paused must keep ticking so it can resume itself.
+  if (modes.outreachEnabled || modes.masterSchedulerEnabled || modes.outreachAutoPaused) startScheduler();
   else startReplyWorker();
   return modes;
 }
@@ -810,8 +850,9 @@ export async function runSchedulerTick({ boot = false } = {}) {
     const modes = {
       outreachEnabled: Boolean(state.outreachEnabled),
       masterSchedulerEnabled: Boolean(state.masterSchedulerEnabled),
+      outreachAutoPaused: Boolean(state.outreachAutoPaused),
     };
-    if (!modes.outreachEnabled && !modes.masterSchedulerEnabled) {
+    if (!modes.outreachEnabled && !modes.masterSchedulerEnabled && !modes.outreachAutoPaused) {
       return { skipped: 'both-schedulers-stopped', ...modes };
     }
 
@@ -819,6 +860,34 @@ export async function runSchedulerTick({ boot = false } = {}) {
     const now = new Date();
     let cycleId = state.currentCycleId;
     await expireMasterSchedules(now);
+
+    // Accounts whose temporary restriction release date has passed: confirm the
+    // lift with a single /start and rewind them to active as soon as it's due.
+    await runDueRestrictionChecks({ now }).catch((error) => console.error('[HEALTH] release-date check failed:', error.message));
+
+    // Auto pause/resume: outreach pauses itself when no account can send and
+    // resumes on its own once one recovers (a manual stop is left untouched).
+    if (modes.outreachEnabled || modes.outreachAutoPaused) {
+      const [totalAccounts, activeAccounts] = await Promise.all([
+        Account.countDocuments({ session: { $ne: null } }),
+        Account.countDocuments({ status: 'active', session: { $ne: null } }),
+      ]);
+      const hasUsable = totalAccounts === 0 || activeAccounts > 0;
+      if (modes.outreachEnabled && !hasUsable) {
+        await autoPauseOutreach('all-accounts-restricted');
+        modes.outreachEnabled = false;
+        modes.outreachAutoPaused = true;
+      } else if (!modes.outreachEnabled && modes.outreachAutoPaused && hasUsable) {
+        await autoResumeOutreach();
+        modes.outreachEnabled = true;
+        modes.outreachAutoPaused = false;
+      }
+    }
+
+    if (!modes.outreachEnabled && !modes.masterSchedulerEnabled) {
+      return { skipped: modes.outreachAutoPaused ? 'auto-paused' : 'both-schedulers-stopped', ...modes };
+    }
+
     if (modes.outreachEnabled) {
       const cycleHours = Math.max(1, Number(settings?.scheduler?.cycleHours || 24));
       const defaultDailyLimit = Math.max(1, Number(settings?.outreach?.defaultDailyLimit || 3));

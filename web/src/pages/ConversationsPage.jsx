@@ -131,6 +131,14 @@ function CloseIcon() {
   );
 }
 
+function ChevronDownIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
+}
+
 function messagePreview(message) {
   if (!message) return '';
   if (message.text) return message.text;
@@ -273,6 +281,7 @@ export default function ConversationsPage({ target = null }) {
   const [reloadKey, setReloadKey] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [expandedImage, setExpandedImage] = useState(null);
+  const [atBottom, setAtBottom] = useState(true);
 
   // Composer (manual replies)
   const [composerText, setComposerText] = useState('');
@@ -462,6 +471,14 @@ export default function ConversationsPage({ target = null }) {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [accountId, selected?.id, refreshLive]);
 
+  // Re-arm the scroll-to-bottom pin whenever a different chat is opened, so
+  // opening a conversation always lands on the latest message (not the top or
+  // the last-read position).
+  useEffect(() => {
+    prevMessageCountRef.current = 0;
+    setAtBottom(true);
+  }, [selected?.id]);
+
   // Keep the thread pinned to the newest message, but don't yank the user back
   // down while they're reading older messages.
   useEffect(() => {
@@ -471,9 +488,27 @@ export default function ConversationsPage({ target = null }) {
     const previous = prevMessageCountRef.current;
     prevMessageCountRef.current = count;
     if (count === previous && count !== 0) return;
-    const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 140;
-    if (count === 0 || previous === 0 || atBottom) node.scrollTop = node.scrollHeight;
+    const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 140;
+    if (count === 0 || previous === 0 || nearBottom) {
+      node.scrollTop = node.scrollHeight;
+      setAtBottom(true);
+    }
   }, [messages, msgLoading]);
+
+  // Show the jump-to-latest button only once the user scrolls away from the
+  // bottom, and hide it again as soon as they return.
+  function handleThreadScroll() {
+    const node = threadRef.current;
+    if (!node) return;
+    setAtBottom(node.scrollHeight - node.scrollTop - node.clientHeight < 80);
+  }
+
+  function scrollThreadToBottom() {
+    const node = threadRef.current;
+    if (!node) return;
+    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
+    setAtBottom(true);
+  }
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -800,7 +835,7 @@ export default function ConversationsPage({ target = null }) {
             {selected && blocked && <span className="conv-blocked">Blocked</span>}
           </div>
 
-          <div className="conv-thread" ref={threadRef}>
+          <div className="conv-thread" ref={threadRef} onScroll={handleThreadScroll}>
             {msgLoading && (
               <div className="conv-thread-state">
                 <Skeleton width="60%" />
@@ -887,6 +922,18 @@ export default function ConversationsPage({ target = null }) {
               );
             })}
           </div>
+
+          {selected && !atBottom && (
+            <button
+              type="button"
+              className="conv-scroll-btn"
+              onClick={scrollThreadToBottom}
+              aria-label="Jump to latest messages"
+              title="Jump to latest"
+            >
+              <ChevronDownIcon />
+            </button>
+          )}
 
           {selected && (
             <div className="conv-composer">
