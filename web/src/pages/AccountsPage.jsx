@@ -6,16 +6,18 @@ import SlideTabs from '../components/SlideTabs.jsx';
 const HEALTH_MAP = {
   active: { label: 'Active', className: 'ok' },
   paused: { label: 'Inactive (insufficient proxies)', className: 'muted' },
-  needs_relogin: { label: 'Restricted', className: 'warn' },
-  limited: { label: 'Restricted', className: 'warn' },
-  banned: { label: 'Restricted', className: 'error' },
+  limited: { label: 'Restricted (temporarily)', className: 'warn' },
+  needs_relogin: { label: 'Re-login needed', className: 'warn' },
+  banned: { label: 'Banned', className: 'error' },
 };
 
 const STATUS_FILTERS = [
   { value: '', label: 'All' },
   { value: 'active', label: 'Active' },
   { value: 'paused', label: 'Inactive (insufficient proxies)' },
-  { value: 'limited,banned,needs_relogin', label: 'Restricted' },
+  { value: 'limited', label: 'Restricted (temporarily)' },
+  { value: 'needs_relogin', label: 'Re-login needed' },
+  { value: 'banned', label: 'Banned' },
 ];
 
 const PROXY_SAMPLE = `host:port@username:password

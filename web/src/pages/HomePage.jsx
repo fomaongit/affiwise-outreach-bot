@@ -81,6 +81,16 @@ const BANNED_ICON = (
   </svg>
 );
 
+// "3h 20m" / "45m" — how much of the day is left for the reschedule report.
+function formatWindow(minutes) {
+  const total = Math.max(0, Number(minutes) || 0);
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  if (hours && mins) return `${hours}h ${mins}m`;
+  if (hours) return `${hours}h`;
+  return `${mins}m`;
+}
+
 export default function HomePage() {
   const initialStats = api.getCached('/home/stats');
   const [stats, setStats] = useState(() => initialStats ?? null);
@@ -124,35 +134,44 @@ export default function HomePage() {
     setBusy(true);
     setError(null);
     setStartMsg(null);
+    let dismissMs = 4000;
     try {
       if (confirmAction === 'stop') {
         await api.post('/outreach/stop', {});
         setRunning(false);
         setStartMsg('Outreach stopped.');
       } else {
-        await api.post('/outreach/start', {});
+        const result = await api.post('/outreach/start', {});
         setRunning(true);
+        const reschedule = result?.manualReschedule;
         const accounts = stats?.counts?.activeAccounts ?? 0;
-        if (accounts > 0) {
+        if (reschedule?.rescheduled) {
+          dismissMs = 8000;
+          setStartMsg(
+            `Outreach started — ${Number(reschedule.queued || 0).toLocaleString()} message${reschedule.queued === 1 ? '' : 's'} rescheduled across the remaining ${formatWindow(reschedule.minutesLeft)} today.`,
+          );
+        } else if (accounts > 0) {
           setStartMsg('Outreach started. The scheduler will send according to the 24h plan.');
         } else {
           setStartMsg('Scheduler is running. Add accounts on the Accounts tab to begin sending.');
         }
       }
-      load();
+      load({ force: true });
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
       setConfirmAction(null);
-      setTimeout(() => setStartMsg(null), 4000);
+      setTimeout(() => setStartMsg(null), dismissMs);
     }
   }
 
   const counts = stats?.counts || {};
   const byStatus = quantity?.byStatus || [];
+  // "Restricted" is a temporary Telegram restriction only — banned accounts
+  // are permanent and tallied on their own.
   const restrictedCount = byStatus
-    .filter((row) => ['banned', 'limited', 'needs_relogin'].includes(row.status))
+    .filter((row) => row.status === 'limited')
     .reduce((sum, row) => sum + row.count, 0);
   const activeAccountCount = byStatus
     .filter((row) => row.status === 'active')
@@ -250,11 +269,15 @@ export default function HomePage() {
   ];
   const healthCounts = new Map();
   for (const row of quantity?.byStatus || []) {
-    const label = ['limited', 'banned', 'needs_relogin'].includes(row.status)
-      ? 'Restricted'
-      : row.status === 'paused'
-        ? 'Inactive (insufficient proxies)'
-        : row.status.charAt(0).toUpperCase() + row.status.slice(1);
+    const label = row.status === 'limited'
+      ? 'Restricted (temporarily)'
+      : row.status === 'banned'
+        ? 'Banned'
+        : row.status === 'needs_relogin'
+          ? 'Re-login needed'
+          : row.status === 'paused'
+            ? 'Inactive (insufficient proxies)'
+            : row.status.charAt(0).toUpperCase() + row.status.slice(1);
     healthCounts.set(label, (healthCounts.get(label) || 0) + row.count);
   }
   const healthRows = [...healthCounts].map(([label, count]) => ({ label, count }));
@@ -343,7 +366,7 @@ export default function HomePage() {
               <span className="stat-value">
                 {quantity === null ? <Skeleton width={42} height={22} /> : restrictedCount}
               </span>
-              <span className="stat-label">Restricted</span>
+              <span className="stat-label">Restricted (temporarily)</span>
             </div>
           </div>
 

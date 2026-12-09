@@ -9,6 +9,7 @@ import { FOLLOWUP_DELAYS } from '../services/outreachTemplates.js';
 import { canDispatchScheduledLead } from './replyJobState.js';
 import { buildSentCounterUpdate } from './sendCounterUpdate.js';
 import { getDailyMessageCapacity, getRemainingDailyMessageLimit } from './dailyLimits.js';
+import { manualStartReschedulePlan } from './manualStartReschedule.js';
 
 const INSTANCE_ID = randomUUID();
 const LOCK_TTL_MS = 90_000;
@@ -55,7 +56,19 @@ export async function setSchedulerMode(mode, enabled) {
     update,
     { new: true, upsert: true, setDefaultsOnInsert: true }
   );
+  let manualReschedule = null;
   if (mode === 'master' && enabled) await rescheduleOverdueMaster(new Date());
+  // A manual outreach start does not wait for the next 24h cycle: when there is
+  // still a useful slice of the day left and enough healthy accounts, rebuild
+  // the queue and spread the sends over the remaining hours so unchatted leads
+  // still get a first message today. Runs before startScheduler so the fresh
+  // plan is in place before the boot tick reads it.
+  if (mode === 'outreach' && enabled) {
+    manualReschedule = await rescheduleOnOutreachStart({ now: new Date() }).catch((error) => {
+      console.error('[SCHEDULER] manual-start reschedule failed:', error.message);
+      return { rescheduled: false, reason: 'error' };
+    });
+  }
   if (state.outreachEnabled || state.masterSchedulerEnabled) startScheduler();
   else stopScheduler();
   return {
@@ -63,6 +76,7 @@ export async function setSchedulerMode(mode, enabled) {
     masterSchedulerEnabled: Boolean(state.masterSchedulerEnabled),
     outreachAutoPaused: Boolean(state.outreachAutoPaused),
     autoPausedReason: state.autoPausedReason || null,
+    manualReschedule,
   };
 }
 
@@ -554,12 +568,49 @@ export async function rebuildDailyPlan(updateSettings = async () => {}) {
   }
 }
 
+// Triggered by a manual outreach start. Rebuilds the daily plan so the remaining
+// hours are used: existing pending jobs are released, fresh slots are spread
+// from now until the end of the local day, and unchatted ("new") leads are
+// queued into them. Returns a report the dashboard can surface immediately.
+// The "should we bother?" decision lives in ./manualStartReschedule.js.
+export async function rescheduleOnOutreachStart({ now = new Date() } = {}) {
+  const minutesLeft = Math.floor((endOfLocalDay(now).getTime() - now.getTime()) / 60_000);
+  const healthyAccounts = await Account.countDocuments({
+    status: 'active',
+    session: { $ne: null },
+    outreachOnHold: { $ne: true },
+    'proxy.bound': true,
+    'proxy.proxyKey': { $ne: null },
+  });
+
+  const decision = manualStartReschedulePlan({ minutesLeft, healthyAccounts });
+  if (!decision.rescheduled) return decision;
+
+  let plan = await rebuildDailyPlan();
+  // A tick may be holding the plan lock; give it a moment and try once more so a
+  // manual start never silently skips the reschedule.
+  if (plan.skipped === 'scheduler-busy') {
+    await sleep(1_500);
+    plan = await rebuildDailyPlan();
+  }
+  return {
+    ...decision,
+    rescheduled: !plan.skipped,
+    skipped: plan.skipped || null,
+    queued: plan.queued ?? 0,
+    created: plan.created ?? 0,
+    target: plan.target ?? 0,
+  };
+}
+
 export async function rescheduleUnattended({ now = new Date() } = {}) {
-  const cutoff = new Date(now.getTime() + BOOT_GRACE_MS);
+  // Only jobs that already missed their slot (came due while unattended) are
+  // re-spread. Jobs still scheduled in the near future are left alone so a
+  // freshly built plan is not reshuffled on the boot tick.
   const pending = await SendJob.find({
     status: 'pending',
     scheduleType: { $ne: 'master' },
-    scheduledAt: { $lte: cutoff },
+    scheduledAt: { $lte: now },
   })
     .sort({ scheduledAt: 1 })
     .lean();
