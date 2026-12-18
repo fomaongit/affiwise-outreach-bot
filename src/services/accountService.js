@@ -1,4 +1,5 @@
 import { Account, Purchase, PurchaseOrder, SendJob, Lead, Settings } from '../models/db.js';
+import mongoose from 'mongoose';
 import { PROVIDER_IDS } from '../config.js';
 import { getProviderStates } from './providerService.js';
 import { proxyPoolSummary, reassignUnboundAccounts } from './proxyService.js';
@@ -164,7 +165,7 @@ export async function listAccounts({ page = 1, limit = 25, country = null, provi
 export async function deleteAccounts(ids) {
   const list = Array.isArray(ids) ? ids : [ids];
   if (!list.length) return { deleted: 0 };
-  const ObjectId = Account.collection.conn.Types.ObjectId;
+  const ObjectId = mongoose.Types.ObjectId;
   const objectIds = list
     .map((id) => {
       try {
