@@ -320,7 +320,7 @@ export default function LeadsPage() {
               </button>
             )}
             <button
-              className="btn ghost"
+              className="btn danger"
               onClick={openDeleteAll}
               disabled={deleting}
             >
@@ -360,13 +360,15 @@ export default function LeadsPage() {
             <table>
               <thead>
                 <tr>
-                  <th style={{ width: 36 }}>
-                    <input
-                      type="checkbox"
-                      checked={allChecked}
-                      onChange={toggleAll}
-                      aria-label="Select all leads on this page"
-                    />
+                  <th style={{ width: 48 }}>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={allChecked}
+                        onChange={toggleAll}
+                        aria-label="Select all leads on this page"
+                      />
+                    </label>
                   </th>
                   <th>Telegram DM</th>
                   <th>Channel</th>
@@ -382,12 +384,14 @@ export default function LeadsPage() {
                 {leads.map((lead) => (
                   <tr key={String(lead._id)}>
                     <td>
-                      <input
-                        type="checkbox"
-                        checked={selected.has(String(lead._id))}
-                        onChange={() => toggleOne(String(lead._id))}
-                        aria-label={`Select ${lead.identifier || lead.handle || 'lead'}`}
-                      />
+                      <label className="check">
+                        <input
+                          type="checkbox"
+                          checked={selected.has(String(lead._id))}
+                          onChange={() => toggleOne(String(lead._id))}
+                          aria-label={`Select ${lead.identifier || lead.handle || 'lead'}`}
+                        />
+                      </label>
                     </td>
                     <td>
                       {lead.identifier ? (

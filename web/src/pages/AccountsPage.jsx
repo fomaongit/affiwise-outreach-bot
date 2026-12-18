@@ -292,7 +292,7 @@ export default function AccountsPage() {
               </colgroup>
               <thead>
                 <tr>
-                  <th><input type="checkbox" checked={allChecked} disabled={accountsLoading || !accountsLoaded} onChange={toggleAll} aria-label="Select all" /></th>
+                  <th><label className="check"><input type="checkbox" checked={allChecked} disabled={accountsLoading || !accountsLoaded} onChange={toggleAll} aria-label="Select all" /></label></th>
                   <th>Phone</th>
                   <th>Username</th>
                   <th>Account Health</th>
@@ -305,7 +305,7 @@ export default function AccountsPage() {
                   const health = HEALTH_MAP[account.status] || { label: account.status, className: 'muted' };
                   return (
                     <tr key={account.id}>
-                      <td><input type="checkbox" checked={selected.has(account.id)} onChange={() => toggleOne(account.id)} aria-label={`Select ${account.number}`} /></td>
+                      <td><label className="check"><input type="checkbox" checked={selected.has(account.id)} onChange={() => toggleOne(account.id)} aria-label={`Select ${account.number}`} /></label></td>
                       <td>{account.number}</td>
                       <td>{account.username ? `@${account.username}` : '—'}</td>
                       <td><span className={`pill ${health.className}`}>{health.label}</span></td>
