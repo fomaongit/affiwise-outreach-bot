@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import { PROVIDER_IDS } from '../config.js';
 import { PurchaseOrder, Lead, SendJob, Admin, Account } from '../models/db.js';
 import {
@@ -495,6 +496,38 @@ router.post('/leads/import', asyncRoute(async (req, res) => {
   const result = await importLeadRows(rows);
   if (!result.inserted && !result.duplicates) return res.status(400).json({ error: 'no_valid_leads' });
   res.json({ ok: true, ...result });
+}));
+
+// Remove a lead together with the send jobs that still point at it, so the
+// scheduler never keeps a slot reserved for a lead that no longer exists.
+async function deleteLeadsByFilter(filter) {
+  const targets = await Lead.find(filter, { _id: 1 }).lean();
+  if (!targets.length) return 0;
+  await SendJob.deleteMany({ leadId: { $in: targets.map((lead) => String(lead._id)) } });
+  const result = await Lead.deleteMany({ _id: { $in: targets.map((lead) => lead._id) } });
+  return result.deletedCount || 0;
+}
+
+router.delete('/leads/:id', asyncRoute(async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!mongoose.isValidObjectId(id)) {
+    return res.status(400).json({ error: 'invalid_lead_id', message: 'That lead could not be found.' });
+  }
+  const deleted = await deleteLeadsByFilter({ _id: id });
+  if (!deleted) return res.status(404).json({ error: 'lead_not_found', message: 'That lead no longer exists.' });
+  res.json({ ok: true, deleted });
+}));
+
+router.delete('/leads', asyncRoute(async (req, res) => {
+  const all = req.body?.all === true;
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : [])
+    .map((id) => String(id))
+    .filter((id) => mongoose.isValidObjectId(id));
+  if (!all && !ids.length) {
+    return res.status(400).json({ error: 'no_leads_selected', message: 'Select at least one lead to delete.' });
+  }
+  const deleted = await deleteLeadsByFilter(all ? {} : { _id: { $in: ids } });
+  res.json({ ok: true, deleted });
 }));
 
 // ---------------------------------------------------------------------------

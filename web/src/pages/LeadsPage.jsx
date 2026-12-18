@@ -62,6 +62,10 @@ export default function LeadsPage() {
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState(null);
   const [importMsg, setImportMsg] = useState(null);
+  const [selected, setSelected] = useState(new Set());
+  const [confirm, setConfirm] = useState(null);
+  const [confirmText, setConfirmText] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [newLead, setNewLead] = useState({
     dmLink: '',
     channelName: '',
@@ -76,6 +80,7 @@ export default function LeadsPage() {
 
   async function load(targetPage = page) {
     const version = ++loadVersion.current;
+    setSelected(new Set());
     const params = new URLSearchParams({ page: String(targetPage), limit: '10' });
     if (status) params.set('status', status);
     const path = `/leads?${params.toString()}`;
@@ -152,6 +157,62 @@ export default function LeadsPage() {
       setError(err.message);
     } finally {
       setCreating(false);
+    }
+  }
+
+  const allChecked = leads.length > 0 && leads.every((lead) => selected.has(String(lead._id)));
+
+  function toggleAll() {
+    setSelected(allChecked ? new Set() : new Set(leads.map((lead) => String(lead._id))));
+  }
+
+  function toggleOne(id) {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function openBulkDelete() {
+    if (!selected.size) return;
+    setConfirmText('');
+    setConfirm({ type: 'bulk', ids: Array.from(selected), count: selected.size });
+  }
+
+  function openDeleteAll() {
+    setConfirmText('');
+    setConfirm({ type: 'all', count: null });
+    // The visible total follows the status filter, so ask the API for the real
+    // count of every lead before showing the confirmation.
+    api.get('/leads?page=1&limit=1', { force: true })
+      .then((data) => setConfirm((current) => (current?.type === 'all' ? { ...current, count: data.total } : current)))
+      .catch(() => {});
+  }
+
+  async function executeDelete() {
+    if (!confirm) return;
+    setDeleting(true);
+    setError(null);
+    setImportMsg(null);
+    try {
+      const result = confirm.type === 'all'
+        ? await api.delete('/leads', { all: true })
+        : confirm.ids.length === 1
+          ? await api.delete(`/leads/${confirm.ids[0]}`)
+          : await api.delete('/leads', { ids: confirm.ids });
+      const deleted = result?.deleted || 0;
+      setImportMsg(`Deleted ${deleted} lead${deleted === 1 ? '' : 's'}.`);
+      setConfirm(null);
+      setConfirmText('');
+      setSelected(new Set());
+      setPage(1);
+      load(1);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -249,32 +310,46 @@ export default function LeadsPage() {
       </section>
 
       <section className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <div className="accounts-toolbar">
           <h2 style={{ margin: 0 }}>Leads ({loading || !loaded ? <Skeleton width={36} height={18} /> : total})</h2>
-          <select
-            style={{ width: 'auto', minWidth: 140 }}
-            value={status}
-            onChange={(e) => {
-              loadVersion.current += 1;
-              setLoading(true);
-              setStatus(e.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All statuses</option>
-            {Object.entries(STATUS_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
-          </select>
+          <div className="accounts-toolbar-actions">
+            {selected.size > 0 && (
+              <button className="btn danger" onClick={openBulkDelete} disabled={deleting}>
+                Delete {selected.size} selected
+              </button>
+            )}
+            <button
+              className="btn ghost"
+              onClick={openDeleteAll}
+              disabled={deleting}
+            >
+              Delete all leads
+            </button>
+            <select
+              style={{ width: 'auto', minWidth: 140 }}
+              value={status}
+              onChange={(e) => {
+                loadVersion.current += 1;
+                setLoading(true);
+                setStatus(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All statuses</option>
+              {Object.entries(STATUS_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {loading || !loaded ? (
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>Telegram DM</th><th>Channel</th><th>Niche</th><th>Variant</th><th>Language</th><th>Audience</th><th>Status</th><th>Sent</th></tr>
+                <tr><th></th><th>Telegram DM</th><th>Channel</th><th>Niche</th><th>Variant</th><th>Language</th><th>Audience</th><th>Status</th><th>Sent</th></tr>
               </thead>
-              <tbody><SkeletonRows columns={8} rows={5} /></tbody>
+              <tbody><SkeletonRows columns={9} rows={5} /></tbody>
             </table>
           </div>
         ) : leads.length === 0 ? (
@@ -284,6 +359,14 @@ export default function LeadsPage() {
             <table>
               <thead>
                 <tr>
+                  <th style={{ width: 36 }}>
+                    <input
+                      type="checkbox"
+                      checked={allChecked}
+                      onChange={toggleAll}
+                      aria-label="Select all leads on this page"
+                    />
+                  </th>
                   <th>Telegram DM</th>
                   <th>Channel</th>
                   <th>Niche</th>
@@ -297,6 +380,14 @@ export default function LeadsPage() {
               <tbody>
                 {leads.map((lead) => (
                   <tr key={String(lead._id)}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={selected.has(String(lead._id))}
+                        onChange={() => toggleOne(String(lead._id))}
+                        aria-label={`Select ${lead.identifier || lead.handle || 'lead'}`}
+                      />
+                    </td>
                     <td>
                       {lead.identifier ? (
                         <a href={telegramUrl(lead.identifier) || undefined} target="_blank" rel="noreferrer">
@@ -333,6 +424,45 @@ export default function LeadsPage() {
           <button className="btn ghost small" disabled={loading || !loaded || page >= pages} onClick={() => { loadVersion.current += 1; setLoading(true); setPage((current) => current + 1); }}>Next</button>
         </div>
       </section>
+
+      {confirm && (
+        <div className="modal-overlay" onClick={() => !deleting && setConfirm(null)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <h3>{confirm.type === 'all' ? 'Delete all leads?' : 'Delete selected leads?'}</h3>
+            <p className="muted">
+              {confirm.type === 'all'
+                ? `This will permanently delete every lead${confirm.count ? ` (${confirm.count})` : ''} in the database, along with their scheduled send jobs.`
+                : `This will permanently delete ${confirm.count} selected lead${confirm.count === 1 ? '' : 's'} and their scheduled send jobs.`}
+              {' '}This action cannot be undone.
+            </p>
+            {confirm.type === 'all' && (
+              <label className="field">
+                <span>Type DELETE ALL to confirm</span>
+                <input
+                  value={confirmText}
+                  onChange={(event) => setConfirmText(event.target.value)}
+                  placeholder="DELETE ALL"
+                  autoFocus
+                />
+              </label>
+            )}
+            <div className="modal-actions">
+              <button className="btn ghost" disabled={deleting} onClick={() => { setConfirm(null); setConfirmText(''); }}>Cancel</button>
+              <button
+                className="btn danger"
+                disabled={deleting || (confirm.type === 'all' && confirmText.trim().toUpperCase() !== 'DELETE ALL')}
+                onClick={executeDelete}
+              >
+                {deleting
+                  ? 'Deleting…'
+                  : confirm.type === 'all'
+                    ? 'Delete all leads'
+                    : `Delete ${confirm.count}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
