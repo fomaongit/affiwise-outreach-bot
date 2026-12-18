@@ -322,7 +322,8 @@ export default function LeadsPage() {
             <button
               className="btn danger"
               onClick={openDeleteAll}
-              disabled={deleting}
+              disabled={deleting || selected.size < total}
+              title={selected.size < total ? 'Select all leads to enable' : undefined}
             >
               Delete all leads
             </button>
