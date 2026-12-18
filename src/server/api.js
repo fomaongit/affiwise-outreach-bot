@@ -21,7 +21,7 @@ import {
   deleteBannedAccounts,
   getOrders,
 } from '../services/accountService.js';
-import { proxyPoolSummary, invalidateProxyPool, addProxies, removeProxy, listProxies, seedFromFile, reassignUnboundAccounts } from '../services/proxyService.js';
+import { proxyPoolSummary, invalidateProxyPool, addProxies, removeProxy, listProxies, seedFromFile, reassignUnboundAccounts, checkProxyHealth, flushBadProxies } from '../services/proxyService.js';
 import { getVariantRequiredFields, normalizeVariant } from '../services/outreachTemplates.js';
 import { extractTelegramUsername, parseLeadCsv } from '../services/leadImport.js';
 import { importLeadRows } from '../services/leadImportService.js';
@@ -322,6 +322,21 @@ router.post('/proxies/reload', asyncRoute(async (req, res) => {
   const reassigned = await reassignUnboundAccounts().catch(() => 0);
   const summary = await proxyPoolSummary();
   res.json({ ...summary, reassigned });
+}));
+
+// Probe every active proxy for liveness. Dead/expired proxies are de-allocated
+// and their accounts re-homed automatically; survivors are marked healthy.
+router.post('/proxies/check', asyncRoute(async (req, res) => {
+  const result = await checkProxyHealth();
+  const [summary, list] = await Promise.all([proxyPoolSummary(), listProxies()]);
+  res.json({ ok: true, result, summary, list });
+}));
+
+// Permanently remove every proxy flagged bad.
+router.post('/proxies/flush-bad', asyncRoute(async (req, res) => {
+  const result = await flushBadProxies();
+  const [summary, list] = await Promise.all([proxyPoolSummary(), listProxies()]);
+  res.json({ ok: true, result, summary, list });
 }));
 
 router.get('/settings', asyncRoute(async (req, res) => {

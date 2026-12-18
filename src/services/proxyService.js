@@ -3,11 +3,14 @@ import path from 'node:path';
 import fetch from 'node-fetch';
 import { config } from '../config.js';
 import { Account, Proxy } from '../models/db.js';
+import { probeProxy } from '../helpers/proxyProbe.js';
+import { classifyProxyProbe } from './proxyHealthRules.js';
 
 let poolCache = null;
 let poolLoadedAt = 0;
 let reassignmentQueue = Promise.resolve();
 const POOL_TTL_MS = 60000;
+let healthCheckRunning = false;
 
 // Common non-ISO -> ISO 3166-1 alpha-2 mappings. ip-api returns ISO codes
 // (e.g. "GB" for the UK), so we normalize user-supplied tags the same way.
@@ -270,7 +273,22 @@ async function persistProxies(proxies, source = 'manual') {
       });
       added += 1;
     } else if (!existing.active) {
-      await Proxy.updateOne({ key: proxy.key }, { $set: { active: true, source, country: proxy.country || existing.country } });
+      await Proxy.updateOne(
+        { key: proxy.key },
+        {
+          $set: {
+            active: true,
+            source,
+            country: proxy.country || existing.country,
+            // Re-adding a proxy gives it a clean slate so a stale "bad" flag
+            // doesn't keep it out of the pool.
+            'health.status': 'unknown',
+            'health.failStreak': 0,
+            'health.lastError': null,
+            'health.badSince': null,
+          },
+        }
+      );
       reactivated += 1;
     } else {
       await Proxy.updateOne(
@@ -570,17 +588,11 @@ export async function addProxies(lines) {
   return { added, skipped: Math.max(0, skipped), reactivated, reassigned, errors, total: parsed.length };
 }
 
-export async function removeProxy(key) {
-  const proxy = await Proxy.findOne({ key }).lean();
-  if (!proxy) return { removed: false, reason: 'not_found', pausedAccounts: 0 };
-
-  // Hard delete — a removed proxy is gone, not hidden. Its accounts are paused
-  // and will be re-homed when capacity is available.
-  await Proxy.deleteOne({ key });
-
-  // Pause all accounts bound to this proxy — they have no proxy until re-homed.
+// Pause + detach every account bound to a proxy key. They keep no proxy until
+// re-homed. Banned accounts are left alone (they carry no usable proxy anyway).
+async function detachBoundAccounts(key) {
   const result = await Account.updateMany(
-    { 'proxy.proxyKey': key, status: { $ne: 'paused' } },
+    { 'proxy.proxyKey': key, status: { $nin: ['paused', 'banned'] } },
     {
       $set: {
         status: 'paused',
@@ -595,28 +607,199 @@ export async function removeProxy(key) {
       },
     }
   );
+  return result.modifiedCount || 0;
+}
+
+export async function removeProxy(key) {
+  const proxy = await Proxy.findOne({ key }).lean();
+  if (!proxy) return { removed: false, reason: 'not_found', pausedAccounts: 0 };
+
+  // Hard delete — a removed proxy is gone, not hidden. Its accounts are paused
+  // and will be re-homed when capacity is available.
+  await Proxy.deleteOne({ key });
+
+  const pausedAccounts = await detachBoundAccounts(key);
 
   invalidateProxyPool();
   // Re-home the paused accounts onto other proxies right away.
-  const reassigned = result.modifiedCount ? await reassignUnboundAccounts() : 0;
-  return { removed: true, pausedAccounts: result.modifiedCount || 0, reassigned };
+  const reassigned = pausedAccounts ? await reassignUnboundAccounts() : 0;
+  return { removed: true, pausedAccounts, reassigned };
+}
+
+// Mark a proxy as dead/expired and pull it out of the pool without deleting it.
+// Its accounts are detached and immediately re-homed onto the remaining live
+// proxies. The record stays (active:false, health.status:'bad') so it shows up
+// in the dashboard's bad-proxies section until the operator flushes it.
+export async function deallocateProxy(key, { reason = 'Proxy is dead or expired' } = {}) {
+  const proxy = await Proxy.findOne({ key }).lean();
+  if (!proxy) return { ok: false, reason: 'not_found', pausedAccounts: 0, reassigned: 0 };
+
+  await Proxy.updateOne(
+    { key },
+    {
+      $set: {
+        active: false,
+        'health.status': 'bad',
+        'health.lastError': reason,
+        'health.badSince': proxy.health?.badSince || new Date(),
+      },
+    }
+  );
+
+  const pausedAccounts = await detachBoundAccounts(key);
+
+  invalidateProxyPool();
+  const reassigned = pausedAccounts ? await reassignUnboundAccounts() : 0;
+  return { ok: true, pausedAccounts, reassigned };
+}
+
+// Run `fn` over `items` with a bounded number of concurrent workers.
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+// Probe every active proxy and classify it. A proxy is only declared dead after
+// `config.proxySeller.badFailStreak` consecutive failures, so one flaky probe
+// never de-allocates a working proxy. Dead proxies are de-allocated and their
+// accounts re-homed automatically.
+export async function checkProxyHealth({ keys = null, timeoutMs = config.proxySeller.probeTimeoutMs } = {}) {
+  if (healthCheckRunning) return { busy: true, checked: 0, ok: 0, failed: 0, deallocated: 0, reassigned: 0, bad: [] };
+  healthCheckRunning = true;
+  try {
+    const filter = { active: true };
+    if (Array.isArray(keys) && keys.length) filter.key = { $in: keys };
+    const docs = await Proxy.find(filter).lean();
+    if (!docs.length) return { checked: 0, ok: 0, failed: 0, deallocated: 0, reassigned: 0, bad: [] };
+
+    const threshold = config.proxySeller.badFailStreak;
+    const probes = await mapWithConcurrency(docs, config.proxySeller.probeConcurrency, (doc) => probeProxy(doc, { timeoutMs }));
+
+    let ok = 0;
+    let failed = 0;
+    let deallocated = 0;
+    let reassigned = 0;
+    const bad = [];
+
+    for (let i = 0; i < docs.length; i += 1) {
+      const doc = docs[i];
+      const result = probes[i];
+      const checkedAt = new Date();
+      const verdict = classifyProxyProbe(doc.health, result, threshold);
+
+      if (result.ok) {
+        ok += 1;
+        await Proxy.updateOne(
+          { key: doc.key },
+          {
+            $set: {
+              'health.status': verdict.status,
+              'health.failStreak': verdict.failStreak,
+              'health.lastCheckedAt': checkedAt,
+              'health.lastOkAt': checkedAt,
+              'health.lastError': null,
+              'health.lastLatencyMs': result.ms,
+              'health.exitIp': result.exitIp,
+            },
+          }
+        ).catch(() => {});
+        continue;
+      }
+
+      failed += 1;
+      await Proxy.updateOne(
+        { key: doc.key },
+        {
+          $set: {
+            'health.status': verdict.status,
+            'health.failStreak': verdict.failStreak,
+            'health.lastCheckedAt': checkedAt,
+            'health.lastError': result.error || 'probe failed',
+            'health.lastLatencyMs': result.ms,
+          },
+        }
+      ).catch(() => {});
+
+      if (verdict.isBad) {
+        const outcome = await deallocateProxy(doc.key, { reason: result.error || 'probe failed' }).catch(() => null);
+        if (outcome?.ok) {
+          deallocated += 1;
+          reassigned += outcome.reassigned || 0;
+        }
+        bad.push({
+          key: doc.key,
+          host: doc.host,
+          port: doc.port,
+          username: doc.username,
+          country: doc.country,
+          error: result.error || 'probe failed',
+          failStreak: verdict.failStreak,
+        });
+      }
+    }
+
+    invalidateProxyPool();
+    return { checked: docs.length, ok, failed, deallocated, reassigned, bad, threshold };
+  } finally {
+    healthCheckRunning = false;
+  }
+}
+
+// Permanently delete every proxy flagged bad. Any accounts still bound to them
+// are detached and re-homed first.
+export async function flushBadProxies() {
+  const bad = await Proxy.find({ 'health.status': 'bad' }).lean();
+  if (!bad.length) return { flushed: 0, pausedAccounts: 0, reassigned: 0 };
+
+  let pausedAccounts = 0;
+  for (const proxy of bad) {
+    pausedAccounts += await detachBoundAccounts(proxy.key);
+  }
+  const result = await Proxy.deleteMany({ 'health.status': 'bad' });
+
+  invalidateProxyPool();
+  const reassigned = pausedAccounts ? await reassignUnboundAccounts() : 0;
+  return { flushed: result.deletedCount || 0, pausedAccounts, reassigned };
 }
 
 export async function listProxies() {
   const [docs, usage] = await Promise.all([Proxy.find({}).sort({ country: 1, createdAt: 1 }).lean(), usageByProxyKey()]);
   const perProxy = config.proxySeller.accountsPerProxy;
-  return docs.map((doc) => ({
-    key: doc.key,
-    host: doc.host,
-    port: doc.port,
-    username: doc.username,
-    country: doc.country,
-    source: doc.source,
-    active: doc.active,
-    assigned: usage[doc.key] || 0,
-    capacity: perProxy,
-    createdAt: doc.createdAt,
-  }));
+  return docs.map((doc) => {
+    const health = doc.health || {};
+    const status = health.status || 'unknown';
+    return {
+      key: doc.key,
+      host: doc.host,
+      port: doc.port,
+      username: doc.username,
+      country: doc.country,
+      source: doc.source,
+      active: doc.active,
+      bad: status === 'bad',
+      health: {
+        status,
+        failStreak: health.failStreak || 0,
+        lastCheckedAt: health.lastCheckedAt || null,
+        lastOkAt: health.lastOkAt || null,
+        lastError: health.lastError || null,
+        lastLatencyMs: health.lastLatencyMs ?? null,
+        exitIp: health.exitIp || null,
+        badSince: health.badSince || null,
+      },
+      assigned: usage[doc.key] || 0,
+      capacity: perProxy,
+      createdAt: doc.createdAt,
+    };
+  });
 }
 
 export async function proxyPoolSummary() {
@@ -625,6 +808,7 @@ export async function proxyPoolSummary() {
   const perProxy = config.proxySeller.accountsPerProxy;
   const capacity = pool.proxies.length * perProxy;
   const used = pool.proxies.reduce((sum, proxy) => sum + (usage[proxy.key] || 0), 0);
+  const badCount = await Proxy.countDocuments({ 'health.status': 'bad' }).catch(() => 0);
 
   const unboundAccounts = await Account.countDocuments({
     status: { $ne: 'banned' },
@@ -644,6 +828,7 @@ export async function proxyPoolSummary() {
     capacity,
     used,
     remaining,
+    badCount,
     accountsPerProxy: perProxy,
     unboundAccounts,
     proxiesNeeded,

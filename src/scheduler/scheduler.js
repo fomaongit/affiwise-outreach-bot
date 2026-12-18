@@ -10,6 +10,8 @@ import { canDispatchScheduledLead } from './replyJobState.js';
 import { buildSentCounterUpdate } from './sendCounterUpdate.js';
 import { getDailyMessageCapacity, getRemainingDailyMessageLimit } from './dailyLimits.js';
 import { manualStartReschedulePlan } from './manualStartReschedule.js';
+import { checkProxyHealth } from '../services/proxyService.js';
+import { config } from '../config.js';
 
 const INSTANCE_ID = randomUUID();
 const LOCK_TTL_MS = 90_000;
@@ -18,6 +20,7 @@ const BOOT_GRACE_MS = 10 * 60 * 1000;
 
 let tickTimer = null;
 let healthTimer = null;
+let proxyHealthTimer = null;
 let outreachHandler = null;
 let running = false;
 let lockHeldLocally = false;
@@ -1007,6 +1010,24 @@ export function startScheduler() {
     runHealthChecks().catch((error) => console.error('[HEALTH] check failed:', error.message));
   }, 24 * 60 * 60 * 1000);
   healthTimer.unref?.();
+
+  // Probe the proxy pool for dead/expired proxies on a schedule. Bad ones are
+  // de-allocated and their accounts re-homed automatically.
+  const sweepProxies = () => {
+    checkProxyHealth()
+      .then((result) => {
+        if (result?.deallocated) {
+          console.log(`[PROXY] health sweep — checked=${result.checked} dead=${result.deallocated} reassigned=${result.reassigned}`);
+        }
+      })
+      .catch((error) => console.error('[PROXY] health sweep failed:', error.message));
+  };
+  proxyHealthTimer = setInterval(sweepProxies, config.proxySeller.checkIntervalMs);
+  proxyHealthTimer.unref?.();
+  // First sweep shortly after startup so a pool that broke overnight is pruned
+  // before outreach kicks in.
+  setTimeout(sweepProxies, 90 * 1000).unref?.();
+
   // Run an initial health check shortly after startup.
   setTimeout(() => {
     runHealthChecks().catch((error) => console.error('[HEALTH] initial check failed:', error.message));
@@ -1018,9 +1039,11 @@ export function startScheduler() {
 export function stopScheduler() {
   if (tickTimer) clearInterval(tickTimer);
   if (healthTimer) clearInterval(healthTimer);
+  if (proxyHealthTimer) clearInterval(proxyHealthTimer);
   stopReplyWorker();
   tickTimer = null;
   healthTimer = null;
+  proxyHealthTimer = null;
   running = false;
   console.log('[SCHEDULER] stopped');
 }

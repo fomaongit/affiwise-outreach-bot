@@ -54,6 +54,7 @@ export default function AccountsPage() {
   // Proxy form state
   const [proxyLines, setProxyLines] = useState('');
   const [proxyBusy, setProxyBusy] = useState(false);
+  const [proxyChecking, setProxyChecking] = useState(false);
   const [proxyFeedback, setProxyFeedback] = useState(null);
   const proxyFileRef = useRef(null);
   const accountsLoadVersion = useRef(0);
@@ -188,9 +189,50 @@ export default function AccountsPage() {
     }
   }
 
+  async function checkProxies() {
+    setProxyChecking(true);
+    setError(null);
+    setProxyFeedback(null);
+    try {
+      const result = await api.post('/proxies/check', {});
+      setProxies({ ...result.summary, list: result.list });
+      const dead = result.result?.deallocated || 0;
+      setProxyFeedback(
+        dead
+          ? `Checked ${result.result.checked} proxies — ${dead} dead/expired de-allocated, ${result.result.reassigned} account(s) re-homed.`
+          : `Checked ${result.result.checked} proxies — all ${result.result.ok} responding.`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setProxyChecking(false);
+    }
+  }
+
+  function openFlushBad() {
+    if (!badProxies.length) return;
+    setConfirm({ type: 'flush-bad', count: badProxies.length });
+  }
+
+  async function executeFlushBad() {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.post('/proxies/flush-bad', {});
+      setProxies({ ...result.summary, list: result.list });
+      setProxyFeedback(`Flushed ${result.result.flushed} bad proxy(ies). ${result.result.reassigned} account(s) re-homed.`);
+      setConfirm(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const proxyList = proxies?.list || [];
-  const activeProxies = proxyList.filter((p) => p.active);
-  const inactiveProxies = proxyList.filter((p) => !p.active);
+  const badProxies = proxyList.filter((p) => p.bad);
+  const activeProxies = proxyList.filter((p) => p.active && !p.bad);
+  const inactiveProxies = proxyList.filter((p) => !p.active && !p.bad);
 
   return (
     <div className="page">
@@ -297,6 +339,21 @@ export default function AccountsPage() {
             </div>
           )}
 
+          <div className="accounts-toolbar">
+            <h2 style={{ margin: 0 }}>Proxies</h2>
+            <div className="accounts-toolbar-actions">
+              <button className="btn ghost" onClick={checkProxies} disabled={proxyChecking || proxyBusy}>
+                {proxyChecking ? 'Checking...' : 'Check proxies now'}
+              </button>
+              <button className="btn danger" onClick={openFlushBad} disabled={!badProxies.length || busy || proxyBusy}>
+                Flush bad{badProxies.length ? ` (${badProxies.length})` : ''}
+              </button>
+            </div>
+          </div>
+          <div className="muted small" style={{ marginTop: -6, marginBottom: 12 }}>
+            Dead or expired proxies are detected automatically, de-allocated, and their accounts re-homed onto the remaining pool.
+          </div>
+
           <section className="card">
             <h2>Add proxies</h2>
             <div className="muted small" style={{ marginBottom: 10 }}>
@@ -326,6 +383,40 @@ export default function AccountsPage() {
               />
             </div>
           </section>
+
+          {badProxies.length > 0 && (
+            <section className="card">
+              <h2>Bad proxies ({badProxies.length})</h2>
+              <div className="muted small" style={{ marginBottom: 10 }}>
+                These proxies failed repeated health checks and were de-allocated. Their accounts were re-homed automatically. Flush them to remove them permanently.
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <colgroup>
+                    <col style={{ width: 200 }} />
+                    <col style={{ width: 150 }} />
+                    <col style={{ width: 90 }} />
+                    <col />
+                    <col style={{ width: 90 }} />
+                  </colgroup>
+                  <thead>
+                    <tr><th>Host:Port</th><th>Username</th><th>Failures</th><th>Reason</th><th></th></tr>
+                  </thead>
+                  <tbody>
+                    {badProxies.map((proxy) => (
+                      <tr key={proxy.key}>
+                        <td>{proxy.host}:{proxy.port}</td>
+                        <td>{mask(proxy.username)}</td>
+                        <td><span className="risky">{proxy.health?.failStreak ?? 0}</span></td>
+                        <td className="muted small">{proxy.health?.lastError || 'unreachable'}</td>
+                        <td><button className="btn danger small" onClick={openFlushBad} disabled={busy}>Flush</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           {(proxyLoading || !proxyLoaded) ? (
             <section className="card">
@@ -421,23 +512,29 @@ export default function AccountsPage() {
       {confirm && (
         <div className="modal-overlay" onClick={() => !busy && setConfirm(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>{confirm.type === 'flush' ? 'Flush banned accounts?' : 'Confirm logout'}</h3>
+            <h3>
+              {confirm.type === 'flush-bad' ? 'Flush bad proxies?' : confirm.type === 'flush' ? 'Flush banned accounts?' : 'Confirm logout'}
+            </h3>
             <p className="muted">
-              {confirm.type === 'flush'
-                ? `This will permanently remove all ${confirm.count} banned account${confirm.count > 1 ? 's' : ''} from the database.`
-                : confirm.bulk
-                  ? `This will permanently remove ${confirm.count} account${confirm.count > 1 ? 's' : ''} from the database.`
-                  : `This will permanently remove ${confirm.label} from the database.`}
+              {confirm.type === 'flush-bad'
+                ? `This will permanently remove all ${confirm.count} bad prox${confirm.count > 1 ? 'ies' : 'y'} from the database.`
+                : confirm.type === 'flush'
+                  ? `This will permanently remove all ${confirm.count} banned account${confirm.count > 1 ? 's' : ''} from the database.`
+                  : confirm.bulk
+                    ? `This will permanently remove ${confirm.count} account${confirm.count > 1 ? 's' : ''} from the database.`
+                    : `This will permanently remove ${confirm.label} from the database.`}
               {' '}This action cannot be undone.
             </p>
             <div className="modal-actions">
               <button className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
-              <button className="btn danger" disabled={busy} onClick={executeLogout}>
+              <button className="btn danger" disabled={busy} onClick={confirm.type === 'flush-bad' ? executeFlushBad : executeLogout}>
                 {busy
                   ? 'Removing...'
-                  : confirm.type === 'flush'
-                    ? `Flush ${confirm.count} account${confirm.count > 1 ? 's' : ''}`
-                    : `Logout ${confirm.count} account${confirm.count > 1 ? 's' : ''}`}
+                  : confirm.type === 'flush-bad'
+                    ? `Flush ${confirm.count} prox${confirm.count > 1 ? 'ies' : 'y'}`
+                    : confirm.type === 'flush'
+                      ? `Flush ${confirm.count} account${confirm.count > 1 ? 's' : ''}`
+                      : `Logout ${confirm.count} account${confirm.count > 1 ? 's' : ''}`}
               </button>
             </div>
           </div>

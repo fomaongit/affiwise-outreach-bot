@@ -48,6 +48,13 @@ export const config = {
     proto: process.env.PROXY_SELLER_PROTO || 'socks5',
     file: process.env.PROXIES_FILE || 'proxies.txt',
     accountsPerProxy: Math.max(1, Number(process.env.PROXY_ACCOUNTS_PER_PROXY || 3)),
+    // Dead-proxy detection: consecutive failed probes before a proxy is
+    // de-allocated, how long a single probe may take, how many proxies to probe
+    // at once, and how often the automatic sweep runs.
+    badFailStreak: Math.max(1, Number(process.env.PROXY_BAD_FAIL_STREAK || 2)),
+    probeTimeoutMs: Math.max(3000, Number(process.env.PROXY_PROBE_TIMEOUT_MS || 15000)),
+    probeConcurrency: Math.max(1, Number(process.env.PROXY_PROBE_CONCURRENCY || 8)),
+    checkIntervalMs: Math.max(60_000, Number(process.env.PROXY_CHECK_INTERVAL_MS || 6 * 60 * 60 * 1000)),
   },
   outreachDefaults: {
     defaultDailyLimit: Number(process.env.DEFAULT_DAILY_LIMIT || 3),

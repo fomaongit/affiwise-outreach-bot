@@ -349,10 +349,23 @@ const proxySchema = new Schema(
     country: { type: String, default: null },
     source: { type: String, enum: ['file', 'manual', 'api'], default: 'manual' },
     active: { type: Boolean, default: true },
+    // Liveness tracking. `failStreak` counts consecutive failed probes so a
+    // single network blip never condemns a healthy proxy.
+    health: {
+      status: { type: String, enum: ['unknown', 'good', 'bad'], default: 'unknown' },
+      failStreak: { type: Number, default: 0 },
+      lastCheckedAt: { type: Date, default: null },
+      lastOkAt: { type: Date, default: null },
+      lastError: { type: String, default: null },
+      lastLatencyMs: { type: Number, default: null },
+      exitIp: { type: String, default: null },
+      badSince: { type: Date, default: null },
+    },
   },
   { timestamps: true }
 );
 proxySchema.index({ active: 1, country: 1 });
+proxySchema.index({ 'health.status': 1 });
 export const Proxy = mongoose.model('Proxy', proxySchema);
 
 export const DB_NAME = process.env.MONGODB_DB_NAME || 'affiwise_outreach_bot';
