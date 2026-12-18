@@ -15,7 +15,7 @@ function isEnglish(language) {
   return lang === '' || lang.startsWith('en') || lang === 'english';
 }
 
-async function callClaude(system, user, { maxTokens = 400, temperature = null } = {}) {
+export async function callClaude(system, user, { maxTokens = 400, temperature = null } = {}) {
   if (!API_KEY) return null;
   try {
     const response = await fetch(API_URL, {

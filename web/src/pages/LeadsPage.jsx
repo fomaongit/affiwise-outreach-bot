@@ -125,7 +125,8 @@ export default function LeadsPage() {
         data.skipped ? `${data.skipped} row(s) skipped because a Telegram DM username or required template field was missing` : '',
         data.variantUnrecognized ? `${data.variantUnrecognized} unknown variant(s) left for automatic assignment` : '',
       ].filter(Boolean);
-      setImportMsg(`Imported ${data.inserted} new lead(s). ${details.join('. ')}.`);
+      const assisted = data.aiAssisted ? ' (AI-assisted column detection)' : '';
+      setImportMsg(`Imported ${data.inserted} new lead(s)${assisted}. ${details.join('. ')}.`);
       setPage(1);
       if (page === 1) load(1);
     } catch (err) {
@@ -224,13 +225,13 @@ export default function LeadsPage() {
       <section className="card">
         <h2>Upload leads</h2>
         <p className="muted small" style={{ marginTop: 0 }}>
-          Upload a CSV with columns such as Name / handle, Telegram DM link, Profile / channel link, Audience, Language, Niche, and Opening message variant (A-H or I-1-I-3). Telegram DM link is the contact account; Name / handle supplies the channel name used in the message.
+          Upload a CSV (or text/TSV) with columns such as Name / handle, Telegram DM link, Profile / channel link, Audience, Language, Niche, and Opening message variant (A-H or I-1-I-3). Telegram DM link is the contact account; Name / handle supplies the channel name used in the message. If the columns aren&apos;t recognized, AI-assisted detection will try to map them automatically.
         </p>
         <label className="upload-drop" onClick={() => fileRef.current?.click()}>
           <input
             ref={fileRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.tsv,.txt,text/csv,text/plain,text/tab-separated-values"
             disabled={importing}
             onChange={(e) => onFile(e.target.files?.[0])}
           />

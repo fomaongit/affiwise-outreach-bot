@@ -25,6 +25,7 @@ import { proxyPoolSummary, invalidateProxyPool, addProxies, removeProxy, listPro
 import { getVariantRequiredFields, normalizeVariant } from '../services/outreachTemplates.js';
 import { extractTelegramUsername, parseLeadCsv } from '../services/leadImport.js';
 import { importLeadRows } from '../services/leadImportService.js';
+import { needsAiFallback, extractLeadsWithAi, isAiImportAvailable } from '../services/leadImportAi.js';
 import {
   listConversationAccounts,
   listAccountConversations,
@@ -508,9 +509,34 @@ router.post('/leads/import', asyncRoute(async (req, res) => {
   const list = Array.isArray(req.body?.leads) ? req.body.leads : [];
   const csvText = typeof req.body?.csv === 'string' ? req.body.csv : '';
   const rows = csvText ? parseLeadCsv(csvText) : list;
-  const result = await importLeadRows(rows);
+  let result = await importLeadRows(rows);
+  let aiAssisted = false;
+
+  // Fallback: the file parsed into rows but none were usable — usually because
+  // its columns use unexpected names or typos. The data may still be valid, so
+  // ask Claude to reshape it into the canonical columns and import that.
+  if (needsAiFallback(result) && csvText) {
+    if (!isAiImportAvailable()) {
+      return res.status(400).json({
+        error: 'no_valid_leads',
+        message: "We couldn't find the expected columns in this file (a Telegram DM link / handle column is required). AI-assisted import is not configured.",
+      });
+    }
+    const aiRows = await extractLeadsWithAi(csvText);
+    if (aiRows && aiRows.length) {
+      result = await importLeadRows(aiRows);
+      aiAssisted = true;
+    }
+    if (!result.inserted && !result.duplicates) {
+      return res.status(400).json({
+        error: 'no_valid_leads',
+        message: "We couldn't extract any leads from this file, even with AI assistance. Please check that it contains Telegram handles.",
+      });
+    }
+  }
+
   if (!result.inserted && !result.duplicates) return res.status(400).json({ error: 'no_valid_leads' });
-  res.json({ ok: true, ...result });
+  res.json({ ok: true, ...result, aiAssisted });
 }));
 
 // Remove a lead together with the send jobs that still point at it, so the
