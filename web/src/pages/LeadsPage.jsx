@@ -382,7 +382,14 @@ export default function LeadsPage() {
               </thead>
               <tbody>
                 {leads.map((lead) => (
-                  <tr key={String(lead._id)}>
+                  <tr
+                    key={String(lead._id)}
+                    className="selectable-row"
+                    onClick={(event) => {
+                      if (event.target.closest('a,button,input,select,label')) return;
+                      toggleOne(String(lead._id));
+                    }}
+                  >
                     <td>
                       <label className="check">
                         <input

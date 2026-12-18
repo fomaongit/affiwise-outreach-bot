@@ -967,17 +967,19 @@ th {
 tbody tr { transition: background 0.2s var(--ease); }
 tbody tr:hover { background: var(--surface-2); }
 
-/* Checkboxes — unified across tables, with a comfortably large hit area */
+/* Checkboxes — unified across tables, with a comfortably large hit area.
+   The border uses --muted (not --border-strong) so it stays clearly visible
+   on both the light and the near-black dark surfaces. */
 input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   margin: 0;
   flex: none;
   vertical-align: middle;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 6px;
+  border: 1.5px solid var(--muted);
+  border-radius: 5px;
   background: var(--surface);
   cursor: pointer;
   position: relative;
@@ -986,27 +988,25 @@ input[type="checkbox"] {
 input[type="checkbox"]:hover { border-color: var(--accent); }
 input[type="checkbox"]:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 input[type="checkbox"]:checked,
-input[type="checkbox"]:indeterminate { background: var(--accent); border-color: var(--accent); }
-input[type="checkbox"]:checked::after {
-  content: "";
-  position: absolute;
-  left: 6px;
-  top: 2px;
-  width: 5px;
-  height: 10px;
-  border: solid #fff;
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
+input[type="checkbox"]:indeterminate { background-color: var(--accent); border-color: var(--accent); }
+/* A centred SVG tick keeps the mark perfectly centred at any box size,
+   unlike a rotated border which centres the box rather than the strokes. */
+input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 11px 11px;
 }
 input[type="checkbox"]:indeterminate::after {
   content: "";
   position: absolute;
-  left: 4px;
-  top: 8px;
-  width: 10px;
+  left: 50%;
+  top: 50%;
+  width: 8px;
   height: 2px;
   border-radius: 2px;
   background: #fff;
+  transform: translate(-50%, -50%);
 }
 input[type="checkbox"]:disabled { opacity: 0.5; cursor: not-allowed; }
 
@@ -1015,13 +1015,16 @@ label.check {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 7px;
-  margin: -7px;
-  border-radius: 8px;
+  padding: 5px;
+  margin: -5px;
+  border-radius: 6px;
   cursor: pointer;
   transition: background 0.15s var(--ease);
 }
 label.check:hover { background: var(--accent-soft); }
+
+/* Rows that toggle their checkbox when clicked */
+tr.selectable-row { cursor: pointer; }
 
 /* Pills / status badges */
 .pill {
