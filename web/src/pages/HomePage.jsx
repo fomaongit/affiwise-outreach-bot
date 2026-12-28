@@ -179,9 +179,9 @@ export default function HomePage() {
   const bannedCount = byStatus
     .filter((row) => row.status === 'banned')
     .reduce((sum, row) => sum + row.count, 0);
-  const totalAccounts = quantity?.total ?? 0;
-  // No usable account at all — a red "Running" toggle is meaningless.
-  const allRestricted = totalAccounts > 0 && activeAccountCount === 0;
+  // No usable account at all (none added yet, or every one restricted/banned) —
+  // a red "Running" toggle is meaningless.
+  const allRestricted = quantity !== null && activeAccountCount === 0;
   // The backend pauses outreach on its own when nothing can send, and resumes
   // when an account recovers. A manual stop leaves this flag false.
   const autoPaused = Boolean(stats?.outreachAutoPaused);

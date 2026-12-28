@@ -922,11 +922,8 @@ export async function runSchedulerTick({ boot = false } = {}) {
     // Auto pause/resume: outreach pauses itself when no account can send and
     // resumes on its own once one recovers (a manual stop is left untouched).
     if (modes.outreachEnabled || modes.outreachAutoPaused) {
-      const [totalAccounts, activeAccounts] = await Promise.all([
-        Account.countDocuments({ session: { $ne: null } }),
-        Account.countDocuments({ status: 'active', session: { $ne: null } }),
-      ]);
-      const hasUsable = totalAccounts === 0 || activeAccounts > 0;
+      const activeAccounts = await Account.countDocuments({ status: 'active', session: { $ne: null } });
+      const hasUsable = activeAccounts > 0;
       if (modes.outreachEnabled && !hasUsable) {
         await autoPauseOutreach('all-accounts-restricted');
         modes.outreachEnabled = false;
