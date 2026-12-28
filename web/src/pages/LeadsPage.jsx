@@ -217,6 +217,13 @@ export default function LeadsPage() {
     }
   }
 
+  function submitConfirm(event) {
+    event.preventDefault();
+    if (deleting) return;
+    if (confirm?.type === 'all' && confirmText.trim().toUpperCase() !== 'DELETE ALL') return;
+    executeDelete();
+  }
+
   return (
     <div className="page">
       {error && <div className="alert error">{error}</div>}
@@ -319,7 +326,7 @@ export default function LeadsPage() {
                 Delete {selected.size} selected
               </button>
             )}
-            <button className="btn danger" onClick={openDeleteAll} disabled={deleting}>
+            <button className="btn danger" onClick={openDeleteAll} disabled={deleting || total === 0}>
               Delete all leads
             </button>
             <select
@@ -435,7 +442,7 @@ export default function LeadsPage() {
 
       {confirm && (
         <div className="modal-overlay" onClick={() => !deleting && setConfirm(null)}>
-          <div className="modal" onClick={(event) => event.stopPropagation()}>
+          <form className="modal" onSubmit={submitConfirm} onClick={(event) => event.stopPropagation()}>
             <h3>{confirm.type === 'all' ? 'Delete all leads?' : 'Delete selected leads?'}</h3>
             <p className="muted">
               {confirm.type === 'all'
@@ -455,11 +462,11 @@ export default function LeadsPage() {
               </label>
             )}
             <div className="modal-actions">
-              <button className="btn ghost" disabled={deleting} onClick={() => { setConfirm(null); setConfirmText(''); }}>Cancel</button>
+              <button type="button" className="btn ghost" disabled={deleting} onClick={() => { setConfirm(null); setConfirmText(''); }}>Cancel</button>
               <button
+                type="submit"
                 className="btn danger"
                 disabled={deleting || (confirm.type === 'all' && confirmText.trim().toUpperCase() !== 'DELETE ALL')}
-                onClick={executeDelete}
               >
                 {deleting
                   ? 'Deleting…'
@@ -468,7 +475,7 @@ export default function LeadsPage() {
                     : `Delete ${confirm.count}`}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>
