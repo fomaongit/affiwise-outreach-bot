@@ -116,6 +116,8 @@ export default function LeadsPage() {
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(() => initialLeads?.pages || 1);
   const [status, setStatus] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(() => !initialLeads);
   const [loaded, setLoaded] = useState(() => Boolean(initialLeads));
   const [creating, setCreating] = useState(false);
@@ -133,6 +135,7 @@ export default function LeadsPage() {
   const [variantDelete, setVariantDelete] = useState(null);
   const [deletingVariant, setDeletingVariant] = useState(false);
   const [expandedVariant, setExpandedVariant] = useState(null);
+  const [leadVariantSaving, setLeadVariantSaving] = useState(null);
   const [newLead, setNewLead] = useState({
     dmLink: '',
     channelName: '',
@@ -151,6 +154,7 @@ export default function LeadsPage() {
     setSelected(new Set());
     const params = new URLSearchParams({ page: String(targetPage), limit: '10' });
     if (status) params.set('status', status);
+    if (search) params.set('search', search);
     const path = `/leads?${params.toString()}`;
     const cached = api.getCached(path);
     if (cached) {
@@ -178,7 +182,18 @@ export default function LeadsPage() {
     }
   }
 
-  useEffect(() => { load(); }, [status, page]);
+  useEffect(() => { load(); }, [status, page, search]);
+
+  // Debounce the search box, then commit it and jump back to the first page so
+  // results are never shown for an out-of-range page.
+  useEffect(() => {
+    if (searchInput === search) return undefined;
+    const handle = setTimeout(() => {
+      setSearch(searchInput);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [searchInput, search]);
 
   async function loadVariants({ force = false } = {}) {
     if (!force) {
@@ -357,6 +372,27 @@ export default function LeadsPage() {
       setError(err.message);
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function changeLeadVariant(lead, nextVariant) {
+    const id = String(lead._id);
+    const previous = lead.variant || null;
+    const next = nextVariant || null;
+    if (previous === next) return;
+    setLeadVariantSaving(id);
+    setError(null);
+    setImportMsg(null);
+    // Optimistic: show the choice immediately and revert if the server rejects it.
+    setLeads((current) => current.map((item) => (String(item._id) === id ? { ...item, variant: next } : item)));
+    try {
+      await api.put(`/leads/${id}`, { variant: nextVariant });
+      setImportMsg(`Variant set to ${next || 'automatic assignment'}.`);
+    } catch (err) {
+      setLeads((current) => current.map((item) => (String(item._id) === id ? { ...item, variant: previous } : item)));
+      setError(err.message);
+    } finally {
+      setLeadVariantSaving(null);
     }
   }
 
@@ -556,6 +592,14 @@ export default function LeadsPage() {
             <button className="btn danger" onClick={openDeleteAll} disabled={deleting || total === 0}>
               Delete all leads
             </button>
+            <input
+              className="leads-search"
+              type="search"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="Search leads"
+              aria-label="Search leads"
+            />
             <select
               style={{ width: 'auto', minWidth: 140 }}
               value={status}
@@ -584,7 +628,7 @@ export default function LeadsPage() {
             </table>
           </div>
         ) : leads.length === 0 ? (
-          <div className="muted">No leads yet. Upload a CSV to get started.</div>
+          <div className="muted">{search ? `No leads match “${search}”.` : 'No leads yet. Upload a CSV to get started.'}</div>
         ) : (
           <div className="table-wrap">
             <table>
@@ -649,7 +693,25 @@ export default function LeadsPage() {
                       {!lead.channelName && !lead.link && '—'}
                     </td>
                     <td>{lead.niche || '—'}</td>
-                    <td>{lead.variant || '—'}</td>
+                    <td>
+                      <select
+                        className="variant-select"
+                        value={lead.variant || ''}
+                        disabled={leadVariantSaving === String(lead._id)}
+                        onChange={(event) => changeLeadVariant(lead, event.target.value)}
+                        aria-label={`Opening variant for ${lead.identifier || lead.handle || 'lead'}`}
+                      >
+                        <option value="">Automatic</option>
+                        {lead.variant && !variants.some((variant) => variant.key === lead.variant) && (
+                          <option value={lead.variant}>{lead.variant}</option>
+                        )}
+                        {variants.map((variant) => (
+                          <option key={variant.key} value={variant.key}>
+                            {variant.label ? `${variant.key}: ${variant.label}` : variant.key}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
                     <td>{lead.language || '—'}</td>
                     <td>{lead.audience != null ? lead.audience.toLocaleString() : '—'}</td>
                     <td><span className={`pill ${lead.status === 'new' ? 'muted' : lead.status}`}>{STATUS_LABELS[lead.status] || lead.status}</span></td>

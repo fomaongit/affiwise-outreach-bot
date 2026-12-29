@@ -433,6 +433,18 @@ router.get('/leads', asyncRoute(async (req, res) => {
   if (req.query.status) filter.status = req.query.status;
   if (req.query.variant) filter.variant = req.query.variant;
   if (req.query.language) filter.language = req.query.language;
+  const search = String(req.query.search || '').trim();
+  if (search) {
+    const rx = new RegExp(escapeRegex(search), 'i');
+    filter.$or = [
+      { identifier: rx },
+      { handle: rx },
+      { channelName: rx },
+      { niche: rx },
+      { link: rx },
+      { variant: rx },
+    ];
+  }
   const [items, total] = await Promise.all([
     Lead.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     Lead.countDocuments(filter),
@@ -505,6 +517,36 @@ router.post('/leads', asyncRoute(async (req, res) => {
     if (error.code === 11000) return res.status(409).json({ error: 'handle_already_exists', message: 'A lead with this handle already exists.' });
     throw error;
   }
+}));
+
+// Change the opening-message variant assigned to a single lead from the
+// dashboard. Only the variant is editable here; the send pipeline reads it
+// straight from the lead document.
+router.put('/leads/:id', asyncRoute(async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!mongoose.isValidObjectId(id)) {
+    return res.status(400).json({ error: 'invalid_lead_id', message: 'That lead could not be found.' });
+  }
+  const lead = await Lead.findById(id);
+  if (!lead) {
+    return res.status(404).json({ error: 'lead_not_found', message: 'That lead could not be found.' });
+  }
+  const rawVariant = req.body?.variant != null ? String(req.body.variant).trim() : '';
+  const variant = rawVariant ? normalizeVariant(rawVariant) : null;
+  if (rawVariant && !variant) {
+    return res.status(400).json({ error: 'invalid_variant', message: 'Choose one of the listed outreach variants.' });
+  }
+  const requiredFields = getVariantRequiredFields(variant);
+  const missing = requiredFields.filter((field) => !String(lead[field] ?? '').trim());
+  if (missing.length) {
+    return res.status(400).json({
+      error: 'missing_template_fields',
+      message: `This lead is missing ${missing.join(', ')} that variant ${variant || 'automatic assignment'} needs. Add them before switching.`,
+    });
+  }
+  lead.variant = variant;
+  await lead.save();
+  res.json({ ok: true, lead });
 }));
 
 router.post('/leads/import', asyncRoute(async (req, res) => {
