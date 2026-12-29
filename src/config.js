@@ -62,6 +62,7 @@ export const config = {
     cycleHours: Number(process.env.SCHEDULER_CYCLE_HOURS || 24),
   },
   fallbackUnitPrice: Number(process.env.FALLBACK_UNIT_PRICE || 0.4),
+  extensionToken: process.env.EXTENSION_TOKEN || '',
 };
 
 export const PROVIDER_IDS = ['maxtg', 'elitetg'];

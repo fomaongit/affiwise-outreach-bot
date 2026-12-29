@@ -10,12 +10,13 @@ let serverInstance = null;
 function corsMiddleware(req, res, next) {
   const origin = req.headers.origin;
   const allowed = [config.miniAppOrigin, `http://localhost:${config.port}`, config.webAppUrl].filter(Boolean);
-  if (origin && (allowed.includes(origin) || allowed.some((entry) => origin.startsWith(entry)))) {
+  const isExtension = origin && origin.startsWith('chrome-extension://');
+  if (origin && (isExtension || allowed.includes(origin) || allowed.some((entry) => origin.startsWith(entry)))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Telegram-Init-Data');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Telegram-Init-Data, X-Extension-Token');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   return next();
 }

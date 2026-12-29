@@ -53,6 +53,7 @@ import {
   listUnengagedLeads,
   saveMasterSchedule,
 } from '../services/advancedSchedulerService.js';
+import datamollRouter from './datamollRoutes.js';
 
 const router = Router();
 
@@ -660,6 +661,8 @@ router.post('/conversations/sync', asyncRoute(async (req, res) => {
   const result = await runConversationSync();
   res.json(result);
 }));
+
+router.use('/datamoll', datamollRouter);
 
 router.use((error, req, res, next) => {
   console.error('[API] error:', error.message);

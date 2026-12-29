@@ -18,7 +18,7 @@ const accountSchema = new Schema(
     userId: { type: String, default: null },
     session: { type: String, default: null },
     password: { type: String, default: null },
-    source: { type: String, enum: ['maxtg', 'elitetg', 'manual'], default: 'manual' },
+    source: { type: String, enum: ['maxtg', 'elitetg', 'manual', 'datamoll'], default: 'manual' },
     provider: { type: String, default: null },
     purchaseId: { type: String, default: null },
     country: { type: String, default: null },

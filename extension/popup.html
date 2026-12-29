@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Datamoll Auto-Login</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="app__head">
+      <h1 class="app__title">Datamoll Auto-Login</h1>
+      <button id="settingsToggle" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
+    </header>
+
+    <section id="settingsPanel" class="panel hidden">
+      <h2 class="panel__title">Settings</h2>
+      <label class="field">
+        <span class="field__label">Server URL</span>
+        <input id="serverUrl" type="url" placeholder="https://your-bot.onrender.com" />
+      </label>
+      <label class="field">
+        <span class="field__label">Extension Token</span>
+        <input id="extensionToken" type="text" placeholder="EXTENSION_TOKEN from .env" />
+      </label>
+      <div class="row">
+        <button id="saveSettings" class="btn btn--primary">Save</button>
+        <button id="testConnection" class="btn btn--ghost">Test</button>
+      </div>
+      <p id="settingsMsg" class="msg"></p>
+    </section>
+
+    <main id="main">
+      <div id="notReady" class="state hidden">
+        <div class="state__icon">⚠</div>
+        <p id="notReadyText" class="state__text"></p>
+        <button id="redirectBtn" class="btn btn--primary btn--block hidden">Go to Datamoll orders</button>
+      </div>
+
+      <div id="ready" class="state hidden">
+        <div class="stats">
+          <div class="stat stat--wide">
+            <div class="stat__value" id="totalAvailable">0</div>
+            <div class="stat__label">unrequested numbers</div>
+          </div>
+        </div>
+        <button id="startBtn" class="btn btn--primary btn--block">Start Auto-Login</button>
+      </div>
+
+      <div id="running" class="state hidden">
+        <div class="progress-head">
+          <div class="progress-title">Logging in account <span id="currentIndex">0</span> of <span id="totalCount">0</span></div>
+          <div class="progress-phone" id="currentPhone"></div>
+        </div>
+
+        <ol class="steps" id="steps">
+          <li data-step="open">Opening order modal</li>
+          <li data-step="phone">Typing phone number</li>
+          <li data-step="code">Requesting code</li>
+          <li data-step="signin">Typing code</li>
+          <li data-step="password">Typing password</li>
+          <li data-step="done">Logged in</li>
+        </ol>
+
+        <div id="log" class="log"></div>
+
+        <div class="row">
+          <button id="stopBtn" class="btn btn--danger btn--block">Stop</button>
+        </div>
+      </div>
+
+      <div id="finished" class="state hidden">
+        <div class="state__icon">✓</div>
+        <p class="state__text">Process complete.</p>
+        <div class="stats">
+          <div class="stat">
+            <div class="stat__value" id="successCount">0</div>
+            <div class="stat__label">logged in</div>
+          </div>
+          <div class="stat">
+            <div class="stat__value" id="failedCount">0</div>
+            <div class="stat__label">failed</div>
+          </div>
+        </div>
+        <button id="restartBtn" class="btn btn--primary btn--block">Start Again</button>
+      </div>
+    </main>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
