@@ -4,11 +4,16 @@ import { affinityScore, suggestCountries, profileFor } from '../src/services/cou
 import { parseProxyLine } from '../src/services/proxyService.js';
 import {
   VARIANT_KEYS,
+  DEFAULT_VARIANTS,
   assignVariant,
+  deriveRequiredFields,
+  getVariantKeys,
   getVariantRequiredFields,
   getVariantText,
   normalizeVariant,
+  setVariantRegistry,
 } from '../src/services/outreachTemplates.js';
+import { sanitizeVariantKey } from '../src/services/variantService.js';
 import { normalizeLeadRow, parseLeadCsv } from '../src/services/leadImport.js';
 
 describe('provider country parsing', () => {
@@ -115,8 +120,8 @@ describe('outreach variants', () => {
   test('renders I-1 through I-3 with the channel and niche substitutions', () => {
     expect(getVariantText('I-1', context)).toContain('up to $1,000 per qualified trader');
     expect(getVariantText('I-2', context)).toContain('I came across your channel @sample_channel');
-    expect(getVariantText('I-3', context)).toContain('we’re a forex IB network');
-    expect(getVariantText('I-3', context)).toContain('https://www.myfxbook.com/members/almfx/imperemont/12370626');
+    expect(getVariantText('I-3', context)).toContain('We work with channel owners in the finance niche');
+    expect(getVariantText('I-3', context)).toContain('up to $1,000 per funded trader on top, twice a month.');
   });
 
   test('uses the revised A-H message details', () => {
@@ -203,5 +208,41 @@ describe('lead CSV import mapping', () => {
       'Telegram DM link': 'https://t.me/ContactBot',
       'Name / handle': '@public_channel',
     })).toBeNull();
+  });
+});
+
+describe('variant registry and CRUD helpers', () => {
+  test('derives required fields from [field] / {field} placeholders', () => {
+    expect(deriveRequiredFields('Hi [channelName] in the [niche] niche')).toEqual(['channelName', 'niche']);
+    expect(deriveRequiredFields('Plain copy with no tokens')).toEqual([]);
+    expect(deriveRequiredFields('Hi [firstName]')).toEqual([]);
+    expect(deriveRequiredFields('Hi {niche}')).toEqual(['niche']);
+  });
+
+  test('sanitises keys for creation and rejects unusable ones', () => {
+    expect(sanitizeVariantKey(' j ')).toBe('J');
+    expect(sanitizeVariantKey('i–4')).toBe('I-4');
+    expect(sanitizeVariantKey('a')).toBe('A');
+    expect(sanitizeVariantKey('')).toBeNull();
+    expect(sanitizeVariantKey('has space')).toBeNull();
+    expect(sanitizeVariantKey('toolongkeyvalue123456')).toBeNull();
+  });
+
+  test('resolves the live database variants pushed into the registry', () => {
+    try {
+      setVariantRegistry([
+        { key: 'A', label: 'Alpha', text: 'Hi [channelName]' },
+        { key: 'Z', label: 'Zed', text: 'No placeholders' },
+      ]);
+      expect(getVariantKeys()).toEqual(['A', 'Z']);
+      expect(normalizeVariant('z')).toBe('Z');
+      expect(normalizeVariant('B')).toBeNull();
+      expect(getVariantRequiredFields('A')).toEqual(['channelName']);
+      expect(getVariantRequiredFields('Z')).toEqual([]);
+      expect(assignVariant('z')).toBe('Z');
+      expect(getVariantText('A', { channelName: '@chan' })).toContain('Hi @chan');
+    } finally {
+      setVariantRegistry(DEFAULT_VARIANTS);
+    }
   });
 });

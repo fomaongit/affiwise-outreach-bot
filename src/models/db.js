@@ -181,7 +181,7 @@ const leadSchema = new Schema(
     link: { type: String, default: null },
     channelId: { type: String, default: null },
     startPageLink: { type: String, default: null },
-    variant: { type: String, enum: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I-1', 'I-2', 'I-3'], default: null },
+    variant: { type: String, default: null },
     niche: { type: String, default: null },
     channelName: { type: String, default: null },
     scheduleType: { type: String, enum: ['automatic', 'master'], default: null },
@@ -228,6 +228,23 @@ leadSchema.index({ ignoredAt: 1, replyReceivedAt: 1 });
 leadSchema.index({ channelId: 1 }, { unique: true, partialFilterExpression: { channelId: { $type: 'string' } } });
 leadSchema.index({ handle: 1 }, { unique: true, partialFilterExpression: { handle: { $type: 'string' } } });
 export const Lead = mongoose.model('Lead', leadSchema);
+
+// ---------------------------------------------------------------------------
+// Outreach message variants. Previously hardcoded in outreachTemplates.js;
+// now editable from the dashboard. `text` is the message copy with [field] /
+// {field} placeholders; `requiredFields` are the lead fields it needs.
+// ---------------------------------------------------------------------------
+const variantSchema = new Schema(
+  {
+    key: { type: String, required: true, unique: true },
+    label: { type: String, default: '' },
+    text: { type: String, required: true },
+    requiredFields: { type: [String], default: [] },
+    order: { type: Number, default: 0 },
+  },
+  { timestamps: true }
+);
+export const Variant = mongoose.model('Variant', variantSchema);
 
 // ---------------------------------------------------------------------------
 // Stored conversations (read-only archive of each bot account's private chats

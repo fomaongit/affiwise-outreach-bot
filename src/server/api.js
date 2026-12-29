@@ -23,6 +23,7 @@ import {
 } from '../services/accountService.js';
 import { proxyPoolSummary, invalidateProxyPool, addProxies, removeProxy, listProxies, seedFromFile, reassignUnboundAccounts, checkProxyHealth, flushBadProxies } from '../services/proxyService.js';
 import { getVariantRequiredFields, normalizeVariant } from '../services/outreachTemplates.js';
+import { listVariants, createVariant, updateVariant, deleteVariant } from '../services/variantService.js';
 import { extractTelegramUsername, parseLeadCsv } from '../services/leadImport.js';
 import { importLeadRows } from '../services/leadImportService.js';
 import { needsAiFallback, extractLeadsWithAi, isAiImportAvailable } from '../services/leadImportAi.js';
@@ -570,6 +571,36 @@ router.delete('/leads', asyncRoute(async (req, res) => {
   }
   const deleted = await deleteLeadsByFilter(all ? {} : { _id: { $in: ids } });
   res.json({ ok: true, deleted });
+}));
+
+// ---------------------------------------------------------------------------
+// Outreach message variants (CRUD)
+// ---------------------------------------------------------------------------
+router.get('/variants', asyncRoute(async (req, res) => {
+  res.json({ items: await listVariants() });
+}));
+
+router.post('/variants', asyncRoute(async (req, res) => {
+  const variant = await createVariant({
+    key: req.body?.key,
+    label: req.body?.label,
+    text: req.body?.text,
+  });
+  res.status(201).json({ ok: true, variant });
+}));
+
+router.put('/variants/:key', asyncRoute(async (req, res) => {
+  const result = await updateVariant(req.params.key, {
+    key: req.body?.key,
+    label: req.body?.label,
+    text: req.body?.text,
+  });
+  res.json({ ok: true, ...result });
+}));
+
+router.delete('/variants/:key', asyncRoute(async (req, res) => {
+  const result = await deleteVariant(req.params.key);
+  res.json({ ok: true, ...result });
 }));
 
 // ---------------------------------------------------------------------------

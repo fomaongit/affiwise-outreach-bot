@@ -5,6 +5,7 @@ import { startBot, stopBot, seedAdmins } from './bot/bot.js';
 import { startServer, stopServer } from './server/index.js';
 import { restoreScheduler, stopScheduler } from './scheduler/scheduler.js';
 import { registerOutreachHandler } from './services/outreachService.js';
+import { seedVariants } from './services/variantService.js';
 import { startConversationSyncWorker, stopConversationSyncWorker } from './workers/conversationSyncWorker.js';
 import { seedFromFile, reassignUnboundAccounts } from './services/proxyService.js';
 
@@ -21,6 +22,10 @@ async function main() {
   await connectDB();
 
   await seedAdmins();
+
+  // Load outreach message variants from the database into the in-memory
+  // registry so the send/import paths can resolve them synchronously.
+  await seedVariants();
 
   registerOutreachHandler();
   await restoreScheduler();

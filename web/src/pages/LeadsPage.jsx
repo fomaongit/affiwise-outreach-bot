@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import Skeleton, { SkeletonRows } from '../components/Skeleton.jsx';
-import { getVariantRequiredFields, VARIANT_KEYS } from '../../../src/services/outreachTemplates.js';
+
+const AUTO_REQUIRED_FIELDS = ['channelName', 'niche'];
+const CONTEXT_FIELDS = ['name', 'channelName', 'niche'];
 
 const STATUS_LABELS = {
   new: 'Awaiting engagement',
@@ -15,7 +17,65 @@ const STATUS_LABELS = {
   excluded: 'Excluded',
 };
 
-const VARIANT_OPTIONS = VARIANT_KEYS;
+// Mirror the server-side derivation: which lead fields a message references
+// through [field] / {field} placeholders.
+function detectVariantFields(text) {
+  const re = /\[([a-zA-Z_][\w]*)\]|\{([a-zA-Z_][\w]*)\}/g;
+  const seen = new Set();
+  const fields = [];
+  for (const match of String(text || '').matchAll(re)) {
+    const key = match[1] || match[2];
+    if (CONTEXT_FIELDS.includes(key) && !seen.has(key)) {
+      seen.add(key);
+      fields.push(key);
+    }
+  }
+  return fields;
+}
+
+function PlusIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+function EditIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z" />
+      <path d="M13.5 6.5l3 3" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 7h16" />
+      <path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7" />
+      <path d="M6.5 7l.8 11.2A1.6 1.6 0 0 0 8.9 19.7h6.2a1.6 1.6 0 0 0 1.6-1.5L17.5 7" />
+      <path d="M10 11v5M14 11v5" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ open }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s var(--ease)' }}>
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
+}
 
 function telegramUrl(value) {
   const raw = String(value || '').trim();
@@ -66,6 +126,13 @@ export default function LeadsPage() {
   const [confirm, setConfirm] = useState(null);
   const [confirmText, setConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [variants, setVariants] = useState(() => api.getCached('/variants')?.items || []);
+  const [variantsLoading, setVariantsLoading] = useState(() => !api.getCached('/variants'));
+  const [variantEditor, setVariantEditor] = useState(null);
+  const [savingVariant, setSavingVariant] = useState(false);
+  const [variantDelete, setVariantDelete] = useState(null);
+  const [deletingVariant, setDeletingVariant] = useState(false);
+  const [expandedVariant, setExpandedVariant] = useState(null);
   const [newLead, setNewLead] = useState({
     dmLink: '',
     channelName: '',
@@ -76,7 +143,8 @@ export default function LeadsPage() {
   });
   const fileRef = useRef(null);
   const loadVersion = useRef(0);
-  const requiredTemplateFields = getVariantRequiredFields(newLead.variant);
+  const selectedVariant = variants.find((variant) => variant.key === newLead.variant);
+  const requiredTemplateFields = selectedVariant ? selectedVariant.requiredFields : AUTO_REQUIRED_FIELDS;
 
   async function load(targetPage = page) {
     const version = ++loadVersion.current;
@@ -111,6 +179,81 @@ export default function LeadsPage() {
   }
 
   useEffect(() => { load(); }, [status, page]);
+
+  async function loadVariants({ force = false } = {}) {
+    if (!force) {
+      const cached = api.getCached('/variants');
+      if (cached?.items) {
+        setVariants(cached.items);
+        setVariantsLoading(false);
+        return;
+      }
+    }
+    setVariantsLoading(true);
+    try {
+      const data = await api.get('/variants', { force });
+      setVariants(data.items || []);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setVariantsLoading(false);
+    }
+  }
+
+  useEffect(() => { loadVariants(); }, []);
+
+  function openVariantCreate() {
+    setError(null);
+    setVariantEditor({ mode: 'create', originalKey: null, key: '', label: '', text: '' });
+  }
+
+  function openVariantEdit(variant) {
+    setError(null);
+    setVariantEditor({ mode: 'edit', originalKey: variant.key, key: variant.key, label: variant.label || '', text: variant.text || '' });
+  }
+
+  async function saveVariant(event) {
+    event.preventDefault();
+    if (!variantEditor || savingVariant) return;
+    setSavingVariant(true);
+    setError(null);
+    setImportMsg(null);
+    const { mode, originalKey, key, label, text } = variantEditor;
+    try {
+      if (mode === 'create') {
+        await api.post('/variants', { key, label, text });
+        setImportMsg(`Added variant ${key.trim().toUpperCase()}.`);
+      } else {
+        const result = await api.put(`/variants/${encodeURIComponent(originalKey)}`, { key, label, text });
+        const renamed = result?.renamedLeads ? ` ${result.renamedLeads} lead(s) re-pointed.` : '';
+        setImportMsg(`Updated variant ${result?.variant?.key || key}.${renamed}`);
+      }
+      setVariantEditor(null);
+      await loadVariants({ force: true });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingVariant(false);
+    }
+  }
+
+  async function executeVariantDelete() {
+    if (!variantDelete || deletingVariant) return;
+    setDeletingVariant(true);
+    setError(null);
+    setImportMsg(null);
+    try {
+      const result = await api.delete(`/variants/${encodeURIComponent(variantDelete.key)}`);
+      const cleared = result?.clearedLeads ? ` ${result.clearedLeads} lead(s) set back to automatic assignment.` : '';
+      setImportMsg(`Deleted variant ${variantDelete.key}.${cleared}`);
+      setVariantDelete(null);
+      await loadVariants({ force: true });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeletingVariant(false);
+    }
+  }
 
   async function onFile(file) {
     if (!file) return;
@@ -260,8 +403,10 @@ export default function LeadsPage() {
               onChange={(event) => setNewLead((previous) => ({ ...previous, variant: event.target.value }))}
             >
               <option value="">Choose automatically</option>
-              {VARIANT_OPTIONS.map((variant) => (
-                <option key={variant} value={variant}>{variant}</option>
+              {variants.map((variant) => (
+                <option key={variant.key} value={variant.key}>
+                  {variant.label ? `${variant.key}: ${variant.label}` : variant.key}
+                </option>
               ))}
             </select>
           </label>
@@ -315,6 +460,88 @@ export default function LeadsPage() {
           </label>
           <button className="btn primary" disabled={creating}>{creating ? 'Adding…' : 'Add lead'}</button>
         </form>
+      </section>
+
+      <section className="card">
+        <div className="accounts-toolbar">
+          <h2 style={{ margin: 0 }}>Message variants</h2>
+          <div className="accounts-toolbar-actions">
+            <button className="btn primary" onClick={openVariantCreate}>
+              <PlusIcon /> New variant
+            </button>
+          </div>
+        </div>
+        <p className="muted small" style={{ marginTop: 0 }}>
+          Each lead is assigned one opening variant. Reference lead details with [channelName] and [niche]; a variant that uses them requires those fields when adding a lead.
+        </p>
+        {variantsLoading ? (
+          <div className="variant-list">
+            {[0, 1, 2].map((row) => (
+              <div className="variant-row" key={row}>
+                <div className="variant-head">
+                  <Skeleton width={34} height={26} />
+                  <div className="variant-meta"><Skeleton width={180} height={16} /></div>
+                  <Skeleton width={120} height={34} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : variants.length === 0 ? (
+          <div className="muted">No variants yet. Add one so leads have opening copy to send.</div>
+        ) : (
+          <div className="variant-list">
+            {variants.map((variant) => {
+              const open = expandedVariant === variant.key;
+              return (
+                <div className="variant-row" key={variant.key}>
+                  <div className="variant-head">
+                    <span className="variant-key">{variant.key}</span>
+                    <div className="variant-meta">
+                      <div className="variant-label">{variant.label || <span className="muted">No label</span>}</div>
+                      {variant.requiredFields.length > 0 && (
+                        <div className="variant-fields">
+                          {variant.requiredFields.map((field) => (
+                            <span className="variant-chip" key={field}>{field}</span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="variant-actions">
+                      <button
+                        type="button"
+                        className="conv-icon-btn"
+                        onClick={() => setExpandedVariant(open ? null : variant.key)}
+                        aria-label={open ? 'Hide message' : 'Show message'}
+                        title={open ? 'Hide message' : 'Show message'}
+                      >
+                        <ChevronIcon open={open} />
+                      </button>
+                      <button
+                        type="button"
+                        className="conv-icon-btn"
+                        onClick={() => openVariantEdit(variant)}
+                        aria-label={`Edit variant ${variant.key}`}
+                        title="Edit"
+                      >
+                        <EditIcon />
+                      </button>
+                      <button
+                        type="button"
+                        className="conv-icon-btn"
+                        onClick={() => setVariantDelete(variant)}
+                        aria-label={`Delete variant ${variant.key}`}
+                        title="Delete"
+                      >
+                        <TrashIcon />
+                      </button>
+                    </div>
+                  </div>
+                  <div className={`variant-message${open ? ' open' : ''}`}>{variant.text}</div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       <section className="card">
@@ -476,6 +703,80 @@ export default function LeadsPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {variantEditor && (
+        <div className="modal-overlay" onClick={() => !savingVariant && setVariantEditor(null)}>
+          <form className="modal variant-modal" onSubmit={saveVariant} onClick={(event) => event.stopPropagation()}>
+            <h3>{variantEditor.mode === 'create' ? 'New variant' : `Edit variant ${variantEditor.originalKey}`}</h3>
+            <div className="variant-modal-grid">
+              <label className="field">
+                <span>Letter or key</span>
+                <input
+                  value={variantEditor.key}
+                  onChange={(event) => setVariantEditor((previous) => ({ ...previous, key: event.target.value }))}
+                  placeholder="e.g. J or I-4"
+                  maxLength={16}
+                  autoFocus
+                  required
+                />
+              </label>
+              <label className="field">
+                <span>Label (optional)</span>
+                <input
+                  value={variantEditor.label}
+                  onChange={(event) => setVariantEditor((previous) => ({ ...previous, label: event.target.value }))}
+                  placeholder="e.g. Commission hook"
+                />
+              </label>
+            </div>
+            <label className="field">
+              <span>Message</span>
+              <textarea
+                value={variantEditor.text}
+                onChange={(event) => setVariantEditor((previous) => ({ ...previous, text: event.target.value }))}
+                rows={10}
+                placeholder="Hey there, James here from Affiwise..."
+                required
+              />
+            </label>
+            <div className="variant-hint">
+              {detectVariantFields(variantEditor.text).length > 0 ? (
+                <>
+                  Uses
+                  {detectVariantFields(variantEditor.text).map((field) => (
+                    <span className="variant-chip" key={field}>{field}</span>
+                  ))}
+                </>
+              ) : (
+                <span className="muted">No lead fields referenced. Add [channelName] or [niche] to personalise the copy.</span>
+              )}
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn ghost" disabled={savingVariant} onClick={() => setVariantEditor(null)}>Cancel</button>
+              <button type="submit" className="btn primary" disabled={savingVariant}>
+                {savingVariant ? 'Saving…' : variantEditor.mode === 'create' ? 'Add variant' : 'Save changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {variantDelete && (
+        <div className="modal-overlay" onClick={() => !deletingVariant && setVariantDelete(null)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <h3>Delete variant {variantDelete.key}?</h3>
+            <p className="muted">
+              Leads using this variant will fall back to automatic assignment. This action cannot be undone.
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="btn ghost" disabled={deletingVariant} onClick={() => setVariantDelete(null)}>Cancel</button>
+              <button type="button" className="btn danger" disabled={deletingVariant} onClick={executeVariantDelete}>
+                {deletingVariant ? 'Deleting…' : 'Delete variant'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
