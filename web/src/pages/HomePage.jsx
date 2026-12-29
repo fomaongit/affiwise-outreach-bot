@@ -131,12 +131,17 @@ export default function HomePage() {
 
   async function toggle() {
     if (!confirmAction) return;
+    const action = confirmAction;
     setBusy(true);
     setError(null);
-    setStartMsg(null);
+    // Close the modal the moment the operator confirms. The mode is persisted
+    // the instant the request leaves, so the dashboard poll can already show it
+    // as running — keeping the modal open with a spinner would contradict it.
+    setConfirmAction(null);
+    setStartMsg(action === 'stop' ? 'Stopping outreach…' : 'Starting outreach…');
     let dismissMs = 4000;
     try {
-      if (confirmAction === 'stop') {
+      if (action === 'stop') {
         await api.post('/outreach/stop', {});
         setRunning(false);
         setStartMsg('Outreach stopped.');
@@ -161,7 +166,6 @@ export default function HomePage() {
       setError(err.message);
     } finally {
       setBusy(false);
-      setConfirmAction(null);
       setTimeout(() => setStartMsg(null), dismissMs);
     }
   }
