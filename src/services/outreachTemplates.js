@@ -106,12 +106,14 @@ Are you open to exploring a partnership?`,
   },
   'I-3': {
     label: 'Existing trader funnels: retention platform',
-    text: (ctx) =>
-      `Hey there, James from Affiwise.
+    text: () =>
+      `Hey, James here from Affiwise, we’re a forex IB network.
 
-We work with channel owners in the ${ctx.niche} niche to help keep their traders active and depositing, using our own copy trading platform and trading systems, and we have broker partnerships in our affiliate platform that will pay up to $1,000 per funded trader on top, twice a month.
+We're partnering with audience owners in the trading space to offer their communities access to fully automated trading systems.
 
-I was wondering if you'd be open to discussing a potential partnership?`,
+Here's an example of one of our automated trading systems you can offer to your clients: https://www.myfxbook.com/members/almfx/imperemont/12370626
+
+If you're interested in exploring a partnership, please message us on @affiwise and we can talk more!`,
   },
 };
 
@@ -128,7 +130,7 @@ const VARIANT_REQUIRED_FIELDS = {
   H: ['channelName'],
   'I-1': [],
   'I-2': ['channelName'],
-  'I-3': ['niche'],
+  'I-3': [],
 };
 
 export function normalizeVariant(value) {

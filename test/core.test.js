@@ -115,8 +115,8 @@ describe('outreach variants', () => {
   test('renders I-1 through I-3 with the channel and niche substitutions', () => {
     expect(getVariantText('I-1', context)).toContain('up to $1,000 per qualified trader');
     expect(getVariantText('I-2', context)).toContain('I came across your channel @sample_channel');
-    expect(getVariantText('I-3', context)).toContain('in the finance niche');
-    expect(getVariantText('I-3', context)).toContain('up to $1,000 per funded trader on top, twice a month.');
+    expect(getVariantText('I-3', context)).toContain('we’re a forex IB network');
+    expect(getVariantText('I-3', context)).toContain('https://www.myfxbook.com/members/almfx/imperemont/12370626');
   });
 
   test('uses the revised A-H message details', () => {
